@@ -8046,3 +8046,1783 @@ Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16
 })();
 ``````
 
+### `history-month-delete.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/history-month-delete.js)
+
+``````javascript
+"use strict";
+
+/*
+  Penvoria — revision-safe deletion
+  of a full monthly budget from History.
+*/
+
+(() => {
+  const root = document.getElementById("app");
+  const cloud = window.penvoriaCloud;
+
+  if (!root || !cloud) return;
+
+  let selectedKey = null;
+  let selectedUser = null;
+  let localSnapshot = null;
+  let busy = false;
+
+  /* ======================================
+     CONFIRMATION DIALOG
+     ====================================== */
+
+  const dialog = document.createElement("dialog");
+
+  dialog.id = "monthDeleteDialog";
+  dialog.setAttribute("aria-labelledby", "md-title");
+
+  dialog.innerHTML = `
+    <div class="md-content">
+      <h2 id="md-title">Delete monthly budget</h2>
+
+      <p id="md-month"></p>
+
+      <p>
+        This permanently deletes all income,
+        needs, spending and savings recorded
+        for this month. Recurring templates are kept.
+        Months containing savings goal definitions cannot be
+        deleted, even when the goals are archived.
+      </p>
+
+      
+    <p>
+        You can optionally download a backup
+        before deleting this month.
+        A backup is not required.
+        </p>
+
+
+      <button
+        type="button"
+        class="secondary"
+        id="md-backup"
+      >
+        Download backup (optional)
+      </button>
+
+      
+        <label class="md-confirm">
+        <input
+            type="checkbox"
+            id="md-confirm"
+        >
+
+        I understand that deleting this month
+        permanently removes its financial records
+        and that a backup is optional.
+        </label>
+
+
+      <p
+        id="md-status"
+        role="status"
+        aria-live="polite"
+      ></p>
+
+      <div class="md-actions">
+        <button
+          type="button"
+          class="secondary"
+          id="md-cancel"
+        >
+          Cancel
+        </button>
+
+        <button
+          type="button"
+          id="md-delete"
+          disabled
+        >
+          Delete month permanently
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(dialog);
+
+  /* ======================================
+     STYLES
+     ====================================== */
+
+  const css = document.createElement("style");
+
+  css.textContent = `
+    #monthDeleteDialog {
+      width: min(92vw, 470px);
+      max-height: 85dvh;
+      overflow: auto;
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--panel);
+      color: var(--text);
+    }
+
+    #monthDeleteDialog::backdrop {
+      background: #0009;
+    }
+
+    #monthDeleteDialog .md-content {
+      padding: 20px;
+    }
+
+    #monthDeleteDialog .md-confirm {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      margin: 16px 0;
+    }
+
+    #monthDeleteDialog .md-confirm input {
+      flex: none;
+      margin-top: 4px;
+    }
+
+    #monthDeleteDialog .md-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    #monthDeleteDialog .md-actions button {
+      min-height: 42px;
+      padding: 9px 12px;
+    }
+
+    #md-delete:not(:disabled) {
+      background: var(--danger, #c44);
+      color: white;
+      border: 0;
+      border-radius: 8px;
+    }
+
+    #md-status {
+      overflow-wrap: anywhere;
+    }
+
+    .history-row [data-delete-month] {
+      margin-left: 8px;
+      color: var(--danger, #c44);
+    }
+  `;
+
+  document.head.appendChild(css);
+
+  const $d = (selector) => dialog.querySelector(selector);
+
+  const checkbox = $d("#md-confirm");
+  const deleteButton = $d("#md-delete");
+  const backupButton = $d("#md-backup");
+  const cancelButton = $d("#md-cancel");
+  const status = $d("#md-status");
+
+  /* ======================================
+     CLOUD SAFETY CHECK
+     ====================================== */
+
+  function assertSafe(key) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(key) || !state.months[key]) {
+      throw new Error("The selected month is no longer available.");
+    }
+
+    // Goals live in the creation month. Never delete their owner record.
+    if (!window.PenvoriaMonthDeleteSafety) {
+      throw new Error("Month deletion safety checks are unavailable. Refresh Penvoria.");
+    }
+    window.PenvoriaMonthDeleteSafety.requireSafe(state.months, key);
+
+    if (
+      !cloud.ready ||
+      !cloud.user ||
+      !navigator.onLine ||
+      cloud.recoveryError
+    ) {
+      throw new Error("Sign in and reconnect before deleting a month.");
+    }
+
+    if (
+      cloud.syncing ||
+      cloud.conflicts.size ||
+      Object.keys(cloud.drafts).length
+    ) {
+      throw new Error(
+        "Save or resolve all pending cloud changes " +
+          "before deleting a month.",
+      );
+    }
+  }
+
+  function refreshButtons() {
+    deleteButton.disabled = busy || !checkbox.checked;
+
+    backupButton.disabled = busy;
+    cancelButton.disabled = busy;
+  }
+
+  function beginDelete(key) {
+    try {
+      assertSafe(key);
+
+      selectedKey = key;
+      selectedUser = cloud.user.id;
+      localSnapshot = JSON.stringify(state.months[key]);
+
+      busy = false;
+
+      checkbox.checked = false;
+      checkbox.disabled = false;
+
+      status.textContent = "";
+
+      $d("#md-month").textContent = `Month: ${monthLabel(key)}`;
+
+      refreshButtons();
+      dialog.showModal();
+    } catch (error) {
+      alert(error.message);
+    }
+  }
+
+  /* ======================================
+     DOWNLOAD SINGLE-MONTH BACKUP
+     ====================================== */
+
+  function downloadViaLink(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+
+    a.href = url;
+    a.download = filename;
+
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  async function downloadBackup() {
+    if (busy || !selectedKey) return;
+
+    const filename = `penvoria-${selectedKey}-before-delete.json`;
+
+    const contents = JSON.stringify(
+      {
+        application: "Penvoria",
+        type: "month-deletion-backup",
+        exported_at: new Date().toISOString(),
+        month: selectedKey,
+        data: JSON.parse(localSnapshot),
+      },
+      null,
+      2,
+    );
+
+    const blob = new Blob([contents], { type: "application/json" });
+
+    try {
+      if (
+        navigator.share &&
+        navigator.canShare &&
+        typeof File !== "undefined"
+      ) {
+        const file = new File([blob], filename, { type: blob.type });
+
+        if (
+          navigator.canShare({
+            files: [file],
+          })
+        ) {
+          await navigator.share({
+            files: [file],
+            title: "Penvoria month backup",
+          });
+        } else {
+          downloadViaLink(blob, filename);
+        }
+      } else {
+        downloadViaLink(blob, filename);
+      }
+
+      checkbox.disabled = false;
+
+      status.textContent =
+        "Check the saved JSON file, then " + "tick the confirmation box.";
+    } catch (error) {
+      status.textContent = "Backup was not completed: " + error.message;
+    }
+
+    refreshButtons();
+  }
+
+  /* ======================================
+     REVISION-CHECKED CLOUD DELETE
+     ====================================== */
+
+  async function permanentlyDelete() {
+    if (busy || !checkbox.checked || !selectedKey) {
+      return;
+    }
+
+    const key = selectedKey;
+    const accountId = selectedUser;
+
+    if (
+      !confirm(
+        `Permanently delete ${monthLabel(key)}?\n\n` +
+          "This cannot be undone in Penvoria.",
+      )
+    ) {
+      return;
+    }
+
+    busy = true;
+    refreshButtons();
+
+    status.textContent = "Checking the cloud revision...";
+
+    try {
+      await cloud.pending;
+
+      assertSafe(key);
+
+      if (
+        cloud.user.id !== accountId ||
+        JSON.stringify(state.months[key]) !== localSnapshot
+      ) {
+        throw new Error(
+          "This account or month's data changed. " +
+            "Cancel and review it again.",
+        );
+      }
+
+      const expectedRevision = cloud.versions[key] ?? null;
+
+      const { data: remote, error: readError } = await cloud.client
+        .from("monthly_budgets")
+        .select("revision,data")
+        .eq("user_id", accountId)
+        .eq("month", `${key}-01`)
+        .maybeSingle();
+
+      if (readError) throw readError;
+
+      assertSafe(key);
+
+      if (
+        cloud.user.id !== accountId ||
+        JSON.stringify(state.months[key]) !== localSnapshot
+      ) {
+        throw new Error(
+          "This account or month's data changed. " +
+            "Cancel and review it again.",
+        );
+      }
+
+      // Also inspect the cloud copy; local data could be out of date.
+      // Fail closed before invoking the destructive operation.
+      if (remote) {
+        window.PenvoriaMonthDeleteSafety.requireSafe(
+          { [key]: remote.data }, key
+        );
+      }
+
+      // Reject stale data from another device.
+      if ((remote?.revision ?? null) !== expectedRevision) {
+        throw new Error(
+          "This month changed on another device. " +
+            "Reload and review it before deleting.",
+        );
+      }
+
+      if (remote) {
+        status.textContent = "Deleting the selected month from Supabase...";
+
+        const { data: removed, error: deleteError } = await cloud.client
+          .from("monthly_budgets")
+          .delete()
+          .eq("user_id", accountId)
+          .eq("month", `${key}-01`)
+          .eq("revision", expectedRevision)
+          .select("revision");
+
+        if (deleteError) throw deleteError;
+
+        if (!removed || removed.length !== 1) {
+          throw new Error(
+            "Deletion was not confirmed. The record " +
+              "may have changed, or Supabase may need " +
+              "a DELETE policy.",
+          );
+        }
+      }
+
+      // Never discard edits made during the request.
+      if (
+        !cloud.ready ||
+        cloud.user?.id !== accountId ||
+        cloud.drafts[key] ||
+        cloud.conflicts.has(key)
+      ) {
+        throw new Error(
+          "Cloud deletion may have completed, but " +
+            "the account or local edits changed. " +
+            "Reopen the account to reconcile.",
+        );
+      }
+
+      delete state.months[key];
+      delete cloud.versions[key];
+
+      if (month === key) {
+        month = todayMonth();
+      }
+
+      dialog.close();
+      render();
+
+      alert(
+        `${monthLabel(key)} was deleted. ` +
+          "No backup was required; this cannot be undone in Penvoria.",
+      );
+    } catch (error) {
+      status.textContent = error.message || String(error);
+    } finally {
+      busy = false;
+      refreshButtons();
+    }
+  }
+
+  /* ======================================
+     ADD DELETE BUTTON TO HISTORY
+     ====================================== */
+
+  const previousRender = render;
+
+  render = function (...args) {
+    const result = previousRender(...args);
+
+    if (view === "history") {
+      root
+        .querySelectorAll(".history-row button[data-month]")
+        .forEach((open) => {
+          const key = open.dataset.month;
+
+          if (open.parentElement.querySelector("[data-delete-month]")) {
+            return;
+          }
+
+          const button = document.createElement("button");
+
+          button.type = "button";
+          button.className = "mini-btn";
+          button.dataset.deleteMonth = key;
+          button.textContent = "Delete month";
+
+          open.insertAdjacentElement("afterend", button);
+        });
+
+      if (!root.querySelector(".history-row")) {
+        root
+          .querySelector(".history-list")
+          ?.insertAdjacentHTML(
+            "beforeend",
+            '<div class="empty">No saved months to display.</div>',
+          );
+      }
+    }
+
+    return result;
+  };
+
+  /* ======================================
+     EVENTS
+     ====================================== */
+
+  root.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-delete-month]");
+
+    if (button) {
+      beginDelete(button.dataset.deleteMonth);
+    }
+  });
+
+  backupButton.addEventListener("click", () => void downloadBackup());
+
+  checkbox.addEventListener("change", refreshButtons);
+
+  deleteButton.addEventListener("click", () => void permanentlyDelete());
+
+  cancelButton.addEventListener("click", () => dialog.close());
+
+  dialog.addEventListener("cancel", (event) => {
+    if (busy) event.preventDefault();
+  });
+})();
+``````
+
+### `index.html`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/index.html)
+
+``````html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+
+    <title>Penvoria | Personal Finance</title>
+
+    <!-- Penvoria iOS / PWA configuration -->
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+
+    <link rel="manifest" href="manifest.webmanifest" />
+
+    <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png" />
+
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+
+    <meta name="apple-mobile-web-app-title" content="Penvoria" />
+
+    <meta name="theme-color" content="#11796f" />
+
+    <!-- Stylesheet -->
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="features.css" />
+    <link rel="stylesheet" href="recurring.css" />
+    <link rel="stylesheet" href="bills-calendar.css" />
+    <link rel="stylesheet" href="savings-goals.css" />
+    <link rel="stylesheet" href="spending-insights.css" />
+    <link rel="stylesheet" href="entry-date-picker.css" />
+    <link rel="stylesheet" href="budget-month-picker.css" />
+
+    <!-- Supabase JavaScript -->
+    <script
+      src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"
+      defer
+    ></script>
+
+    <!-- Application scripts -->
+    <script src="config.js" defer></script>
+    <script src="entry-date-picker.js" defer></script>
+    <script src="app.js" defer></script>
+    <script src="budget-month-picker.js" defer></script>
+    <script src="modal-scroll-lock.js" defer></script>
+    <script src="features.js" defer></script>
+    <script src="upcoming-bills.js" defer></script>
+    <script src="recurring-groups.js" defer></script>
+    <script src="recurring.js" defer></script>
+    <script src="bills-calendar.js" defer></script>
+    <script src="bills-calendar-ui.js" defer></script>
+    <script src="savings-goals-model.js" defer></script>
+    <script src="savings-goals.js" defer></script>
+    <script src="spending-insights-model.js" defer></script>
+    <script src="spending-insights-ui.js" defer></script>
+    <script src="cloud.js" defer></script>
+    <script src="cloud-refresh.js" defer></script>
+    <script src="conflict-recovery.js" defer></script>
+    <script src="month-delete-safety.js" defer></script>
+    <script src="history-month-delete.js" defer></script>
+
+    <!-- PDF generation libraries -->
+    <script
+      src="https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js"
+      defer
+    ></script>
+
+    <script
+      src="https://cdn.jsdelivr.net/npm/jspdf-autotable@5.0.9/dist/jspdf.plugin.autotable.min.js"
+      defer
+    ></script>
+
+    <!-- Penvoria export feature -->
+    <script src="export.js" defer></script>
+    <script src="report-range.js" defer></script>
+    <script src="mobile-more-nav.js" defer></script>
+    <script src="pwa.js" defer></script>
+  </head>
+
+  <body class="auth-pending">
+    <!-- =====================================
+       APPLICATION LOADING SCREEN
+       ===================================== -->
+
+    <div id="startupScreen" class="startup-screen">
+      <div class="startup-content">
+        <div class="startup-logo">◈</div>
+
+        <h2>Penvoria</h2>
+
+        <p>Loading your finances...</p>
+
+        <div class="startup-spinner" role="status" aria-label="Loading"></div>
+      </div>
+    </div>
+
+    <!-- =====================================
+       LOGIN / REGISTRATION
+       ===================================== -->
+
+    <section id="authScreen" class="auth-screen" hidden>
+      <div class="auth-card">
+        <div class="auth-brand">
+          <span class="auth-logo">◈</span>
+
+          <div>
+            <h1>Penvoria</h1>
+            <p>Your money. Your plan.</p>
+          </div>
+        </div>
+
+        <h2 id="authHeading">Welcome back</h2>
+
+        <p id="authSubtitle" class="auth-subtitle">
+          Sign in to access your finances.
+        </p>
+
+        <form id="authForm">
+          <div class="field">
+            <label for="authEmail"> Email address </label>
+
+            <input
+              id="authEmail"
+              type="email"
+              autocomplete="email"
+              placeholder="you@example.com"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="authPassword"> Password </label>
+
+            <input
+              id="authPassword"
+              type="password"
+              autocomplete="current-password"
+              minlength="6"
+              placeholder="Enter your password"
+              required
+            />
+          </div>
+
+          <p class="auth-switch" style="text-align: right; margin: 0 0 14px">
+            <a
+              href="reset-password.html"
+              style="
+                color: var(--accent);
+                font-size: 13px;
+                font-weight: 700;
+                text-decoration: none;
+              "
+            >
+              Forgot password?
+            </a>
+          </p>
+
+          <p
+            id="authMessage"
+            class="auth-message"
+            role="status"
+            aria-live="polite"
+          ></p>
+
+          <button id="authSubmit" class="primary auth-submit" type="submit">
+            Sign in
+          </button>
+        </form>
+
+        <p class="auth-switch">
+          <span id="authSwitchText"> Don't have an account? </span>
+
+          <button id="authSwitch" type="button">Create account</button>
+        </p>
+      </div>
+    </section>
+
+    <!-- =====================================
+       MAIN APPLICATION
+       ===================================== -->
+
+    <div class="shell">
+      <!-- SIDEBAR -->
+      <aside class="sidebar" id="sidebar">
+        <!-- Brand -->
+        <a class="brand" href="#dashboard">
+          <span class="brand-icon">◈</span>
+
+          <span class="brand-text">
+            <span class="brand-name"> penvoria </span>
+
+            <small class="brand-tagline"> PERSONAL FINANCE </small>
+          </span>
+        </a>
+
+        <!-- Navigation -->
+        <div class="nav-label">WORKSPACE</div>
+
+        <nav aria-label="Main navigation">
+          <button class="nav active" data-view="dashboard" type="button">
+            ▦ <span>Overview</span>
+          </button>
+
+          <button class="nav" data-view="planning" type="button">
+            ▤ <span>Planning</span>
+          </button>
+
+          <button class="nav" data-view="goals" type="button">◇ <span>Savings goals</span></button>
+
+          <button class="nav" data-view="spending" type="button">
+            ▣ <span>Spending</span>
+          </button>
+
+          <button class="nav" data-view="insights" type="button">▥ <span>Spending insights</span></button>
+
+          <button class="nav" data-view="history" type="button">
+            ◷ <span>Monthly history</span>
+          </button>
+
+          <button class="nav" data-view="recurring" type="button">
+            <svg
+              viewBox="0 0 24 24"
+              width="17"
+              height="17"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 11a8 8 0 1 0-2 6" />
+              <path d="M20 4v7h-7" />
+            </svg>
+            <span>Recurring transactions</span>
+          </button>
+        </nav>
+      </aside>
+
+      <!-- MAIN AREA -->
+      <div class="main">
+        <!-- TOP NAVIGATION -->
+        <header class="topbar">
+          <button
+            class="icon-btn menu"
+            id="menuBtn"
+            type="button"
+            aria-label="Toggle menu"
+          >
+            ☰
+          </button>
+
+          <span class="crumb">
+            Personal finance /
+            <b id="crumb">Overview</b>
+          </span>
+
+          <div class="top-actions">
+            <button class="secondary logout-btn" id="logoutBtn" type="button">
+              Log out
+            </button>
+
+            <button
+              class="icon-btn"
+              id="themeBtn"
+              type="button"
+              aria-label="Toggle dark mode"
+            >
+              ☾
+            </button>
+
+            <span class="avatar">P</span>
+          </div>
+        </header>
+
+        <!-- MAIN CONTENT -->
+        <main class="content">
+          <!-- Supabase status -->
+          <div class="cloud-toolbar">
+            <span
+              id="cloudStatus"
+              class="cloud-status"
+              role="status"
+              aria-live="polite"
+            >
+              Connecting...
+            </span>
+
+            <div class="export-controls">
+              <select
+                id="exportFormat"
+                class="export-format"
+                aria-label="Choose export format"
+              >
+                <option value="csv">CSV — Spreadsheet</option>
+                <option value="pdf">PDF — Financial Report</option>
+                <option value="json">JSON — Full Backup</option>
+              </select>
+
+              <button
+                id="exportReportBtn"
+                class="secondary backup-btn"
+                type="button"
+              >
+                Export
+              </button>
+            </div>
+          </div>
+
+          <!-- Page heading -->
+          <section class="heading">
+            <div>
+              <div class="eyebrow">YOUR FINANCIAL SPACE</div>
+
+              <h1 id="pageTitle">Overview</h1>
+
+              <p id="pageSubtitle">Make every rufiyaa count.</p>
+            </div>
+
+            <!-- Month and Add Entry -->
+            <div class="heading-actions">
+              <div class="month-label">
+                <span class="bm-month-label-text">Month</span>
+
+                <input
+                  id="monthPicker"
+                  type="month"
+                  aria-label="Selected month"
+                />
+              </div>
+
+              <button class="primary" id="addBtn" type="button">
+                + Add entry
+              </button>
+            </div>
+          </section>
+
+          <!-- Dynamic application content -->
+          <div id="app" aria-live="polite"></div>
+
+          <footer>Penvoria · Personal Finance · MVR</footer>
+        </main>
+      </div>
+    </div>
+
+    <!-- =====================================
+     MOBILE BOTTOM NAVIGATION
+     ===================================== -->
+
+    <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+      <button
+        class="mobile-nav-item"
+        type="button"
+        data-mobile-view="dashboard"
+        aria-label="Overview"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+        <span>Overview</span>
+      </button>
+
+      <button
+        class="mobile-nav-item"
+        type="button"
+        data-mobile-view="planning"
+        aria-label="Planning"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="5" y="4" width="14" height="17" rx="2" />
+          <path d="M9 4.5V3h6v1.5" />
+          <path d="M9 10h6M9 14h6M9 18h4" />
+        </svg>
+        <span>Planning</span>
+      </button>
+
+      <button
+        class="mobile-nav-item"
+        type="button"
+        data-mobile-view="spending"
+        aria-label="Spending"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="6" width="18" height="15" rx="2" />
+          <path d="M3 10h18M7 6V3h11" />
+          <circle cx="16.5" cy="15.5" r="1" />
+        </svg>
+        <span>Spending</span>
+      </button>
+
+      <button class="mobile-nav-item" type="button" data-mobile-view="goals" aria-label="Savings goals">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/><path d="M14.5 8.5H11a2.5 2.5 0 0 0 0 5h2a2.5 2.5 0 0 1 0 5H9.5M12 6.5v12"/>
+        </svg>
+        <span>Goals</span>
+      </button>
+
+      <button class="mobile-nav-item" type="button" id="mobileMoreButton"
+        aria-label="More pages" aria-controls="mobileMoreMenu" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>
+        </svg>
+        <span>More</span>
+      </button>
+      <div id="mobileMoreMenu" class="mobile-more-menu" hidden aria-label="Additional pages">
+        <button type="button" data-mobile-view="insights">Spending insights</button>
+        <button type="button" data-mobile-view="history">Monthly history</button>
+        <button type="button" data-mobile-view="recurring">Recurring transactions</button>
+      </div>
+    </nav>
+
+    <!-- =====================================
+       ENTRY MODAL
+       ===================================== -->
+
+    <div id="overlay" class="overlay hidden">
+      <div
+        class="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="modalTitle"
+      >
+        <div class="modal-head">
+          <h2 id="modalTitle">New entry</h2>
+
+          <button
+            class="icon-btn"
+            id="closeModal"
+            type="button"
+            aria-label="Close"
+          >
+            ✕
+          </button>
+        </div>
+
+        <form id="entryForm">
+          <div id="formFields"></div>
+
+          <div class="modal-actions">
+            <button class="secondary" type="button" id="cancelBtn">
+              Cancel
+            </button>
+
+            <button class="primary" type="submit">Save entry</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </body>
+</html>
+``````
+
+### `manifest.webmanifest`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/manifest.webmanifest)
+
+``````json
+{
+  "id": "/",
+  "name": "Penvoria - Personal Finance",
+  "short_name": "Penvoria",
+  "description": "Plan your income, spending and savings.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f5f8f9",
+  "theme_color": "#11796f",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
+``````
+
+### `mobile-more-nav.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/mobile-more-nav.js)
+
+``````javascript
+"use strict";
+/* Accessible secondary mobile navigation for Penvoria's five-tab layout. */
+(function mobileMoreNavigation() {
+  const bar = document.querySelector(".mobile-bottom-nav");
+  const trigger = document.getElementById("mobileMoreButton");
+  const menu = document.getElementById("mobileMoreMenu");
+  if (!bar || !trigger || !menu) return;
+
+  const secondaryViews = new Set(["insights", "history", "recurring"]);
+  function close() {
+    menu.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+  }
+  function sync() {
+    const secondary = secondaryViews.has(view);
+    trigger.classList.toggle("active", secondary);
+    if (secondary) trigger.setAttribute("aria-current", "page");
+    else trigger.removeAttribute("aria-current");
+    menu.querySelectorAll("[data-mobile-view]").forEach(button => {
+      const active = button.dataset.mobileView === view;
+      button.classList.toggle("active", active);
+      if (active) button.setAttribute("aria-current", "page");
+      else button.removeAttribute("aria-current");
+    });
+  }
+
+  trigger.addEventListener("click", () => {
+    const opening = menu.hidden;
+    menu.hidden = !opening;
+    trigger.setAttribute("aria-expanded", String(opening));
+    if (opening) menu.querySelector("button.active, button")?.focus();
+  });
+
+  menu.addEventListener("click", event => {
+    if (event.target.closest("button[data-mobile-view]")) close();
+  });
+  document.addEventListener("pointerdown", event => {
+    if (!bar.contains(event.target)) close();
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !menu.hidden) {
+      close();
+      trigger.focus();
+    }
+  });
+  const previousRender = render;
+  render = function (...args) {
+    const result = previousRender(...args);
+    close();
+    sync();
+    return result;
+  };
+  sync();
+})();
+``````
+
+### `modal-scroll-lock.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/modal-scroll-lock.js)
+
+``````javascript
+"use strict";
+
+/*
+  Penvoria — iPhone entry-form scroll lock
+
+  Locks the financial dashboard while an
+  entry form is open, but keeps the form
+  itself scrollable.
+*/
+
+(() => {
+  const overlay = document.querySelector("#overlay");
+  const modal = overlay?.querySelector(".modal");
+  const main = document.querySelector(".main");
+
+  if (!overlay || !modal || !main) return;
+
+  const isStandaloneMobile = () =>
+    window.matchMedia("(max-width: 700px) and (display-mode: standalone)")
+      .matches;
+
+  let locked = false;
+  let savedMainScroll = 0;
+  let savedWindowScroll = 0;
+  let previousTouchY = null;
+  let restoreTimer = null;
+
+  function restorePosition(mainTop, windowTop) {
+    if (locked) return;
+
+    main.scrollTop = mainTop;
+
+    if (Math.abs(window.scrollY - windowTop) > 1) {
+      window.scrollTo(0, windowTop);
+    }
+  }
+
+  function lockBackground() {
+    if (locked || !isStandaloneMobile()) return;
+
+    if (restoreTimer !== null) {
+      clearTimeout(restoreTimer);
+      restoreTimer = null;
+    }
+
+    savedMainScroll = main.scrollTop;
+    savedWindowScroll = window.scrollY;
+
+    locked = true;
+
+    document.documentElement.classList.add("entry-scroll-locked");
+  }
+
+  function unlockBackground() {
+    if (!locked) return;
+
+    const mainTop = savedMainScroll;
+    const windowTop = savedWindowScroll;
+
+    locked = false;
+    previousTouchY = null;
+
+    document.documentElement.classList.remove("entry-scroll-locked");
+
+    // Restore position immediately after closing.
+    requestAnimationFrame(() => {
+      restorePosition(mainTop, windowTop);
+    });
+
+    // iOS keyboard dismissal may finish later.
+    restoreTimer = setTimeout(() => {
+      restoreTimer = null;
+      restorePosition(mainTop, windowTop);
+    }, 400);
+  }
+
+  function syncModalState() {
+    if (overlay.classList.contains("hidden")) {
+      unlockBackground();
+    } else {
+      lockBackground();
+    }
+  }
+
+  // Automatically detect form opening and closing.
+  new MutationObserver(syncModalState).observe(overlay, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+
+  // Capture the starting finger position.
+  document.addEventListener(
+    "touchstart",
+    (event) => {
+      if (!locked) return;
+
+      previousTouchY = event.touches[0]?.clientY ?? null;
+    },
+    {
+      passive: true,
+      capture: true,
+    },
+  );
+
+  // Block scrolling outside the form and stop
+  // swipes at the form's scroll boundaries.
+  document.addEventListener(
+    "touchmove",
+    (event) => {
+      if (!locked || !event.cancelable) return;
+
+      if (event.touches.length !== 1) return;
+
+      const y = event.touches[0].clientY;
+      const deltaY = previousTouchY === null ? 0 : y - previousTouchY;
+
+      previousTouchY = y;
+
+      // Touches outside the form must not scroll
+      // the financial dashboard.
+      if (!modal.contains(event.target)) {
+        event.preventDefault();
+        return;
+      }
+
+      const maxScroll = Math.max(0, modal.scrollHeight - modal.clientHeight);
+
+      const atTop = modal.scrollTop <= 1;
+      const atBottom = modal.scrollTop >= maxScroll - 1;
+
+      // Allow normal scrolling inside the form,
+      // but don't pass overflow gestures through
+      // to the background.
+      const cannotScroll =
+        maxScroll <= 1 || (atTop && deltaY > 0) || (atBottom && deltaY < 0);
+
+      if (cannotScroll) {
+        event.preventDefault();
+      }
+    },
+    {
+      passive: false,
+      capture: true,
+    },
+  );
+
+  document.addEventListener(
+    "touchend",
+    () => {
+      previousTouchY = null;
+    },
+    { passive: true },
+  );
+
+  document.addEventListener(
+    "touchcancel",
+    () => {
+      previousTouchY = null;
+    },
+    { passive: true },
+  );
+
+  // Additional protection against scroll movement
+  // while iOS is opening or closing the keyboard.
+  main.addEventListener(
+    "scroll",
+    () => {
+      if (locked && Math.abs(main.scrollTop - savedMainScroll) > 1) {
+        main.scrollTop = savedMainScroll;
+      }
+    },
+    { passive: true },
+  );
+
+  syncModalState();
+})();
+``````
+
+### `month-delete-safety.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/month-delete-safety.js)
+
+``````javascript
+"use strict";
+
+/*
+ * Fail-closed safeguard for deleting monthly budgets that own savings goals.
+ * Goals are stored inside the creation month's JSON. Removing that record
+ * would orphan later linked transfers, including transfers to archived goals.
+ */
+(function monthDeleteSafety() {
+  function inspect(months, key) {
+    const records = months && typeof months === "object" ? months : {};
+    const record = Object.prototype.hasOwnProperty.call(records, key) ? records[key] : null;
+    const goals = Array.isArray(record?.goals) ? record.goals : [];
+    const ids = new Set(goals.filter(g => g && typeof g.id === "string" && g.id).map(g => g.id));
+    const linkedMonths = [];
+    let linkedTransfers = 0;
+    for (const [month, data] of Object.entries(records)) {
+      if (month < key || !Array.isArray(data?.savings)) continue;
+      let count = 0;
+      for (const saving of data.savings) {
+        if (saving && ids.has(saving.goalId)) count++;
+      }
+      if (count) {
+        linkedMonths.push(month);
+        linkedTransfers += count;
+      }
+    }
+    return {
+      allowed: goals.length === 0,
+      goalCount: goals.length,
+      linkedTransfers,
+      linkedMonths,
+    };
+  }
+
+  function requireSafe(months, key) {
+    const result = inspect(months, key);
+    if (!result.allowed) {
+      throw new Error(
+        "Deletion blocked: this month owns " + result.goalCount +
+        " savings goal(s)" + (result.linkedTransfers
+          ? " with " + result.linkedTransfers + " linked transfer(s)"
+          : "") +
+        ". Keep this month to preserve goal definitions and history. " +
+        "Archiving a goal does not make its creation month safe to delete."
+      );
+    }
+    return result;
+  }
+
+  const api = { inspect, requireSafe };
+  if (typeof window !== "undefined") window.PenvoriaMonthDeleteSafety = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})();
+``````
+
+### `offline.html`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/offline.html)
+
+``````html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+
+    <meta
+      name="viewport"
+      content="width=device-width,
+             initial-scale=1,
+             viewport-fit=cover"
+    />
+
+    <title>Penvoria — Offline</title>
+
+    <meta name="theme-color" content="#11796f" />
+
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family:
+          system-ui,
+          -apple-system,
+          sans-serif;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        background: #f5f8f9;
+        color: #1b3541;
+        padding: 20px;
+        box-sizing: border-box;
+      }
+
+      main {
+        max-width: 430px;
+        text-align: center;
+        background: #ffffff;
+        border-radius: 18px;
+        padding: 28px;
+        box-shadow: 0 10px 35px #0001;
+      }
+
+      h1 {
+        margin-top: 0;
+      }
+
+      p {
+        line-height: 1.55;
+      }
+
+      a {
+        display: inline-block;
+        background: #11796f;
+        color: #ffffff;
+        padding: 11px 20px;
+        text-decoration: none;
+        border-radius: 10px;
+        margin-top: 8px;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        body {
+          background: #101c25;
+          color: #ebf5f6;
+        }
+
+        main {
+          background: #192b36;
+        }
+      }
+    </style>
+  </head>
+
+  <body>
+    <main>
+      <h1>Penvoria is offline</h1>
+
+      <p>
+        Reconnect to the internet to securely sign in and load your financial
+        records.
+      </p>
+
+      <p>
+        If you already have Penvoria open with unsynced changes, keep that tab
+        open until it finishes syncing.
+      </p>
+
+      <a href="./">Try again</a>
+    </main>
+  </body>
+</html>
+``````
+
+### `pwa.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/pwa.js)
+
+``````javascript
+"use strict";
+
+/*
+  Penvoria v1.1
+  PWA update controls and offline status
+*/
+
+(() => {
+  if (!("serviceWorker" in navigator)) {
+    return;
+  }
+
+  const style = document.createElement("style");
+
+  style.textContent = `
+    #pwaNotices {
+      position: fixed;
+      z-index: 10050;
+      top: calc(env(safe-area-inset-top, 0px) + 10px);
+      left: 12px;
+      right: 12px;
+      max-width: 660px;
+      margin: auto;
+      display: grid;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    #pwaNotices > div {
+      pointer-events: auto;
+      background: var(--panel, #fff);
+      color: var(--text, #172b35);
+      border: 1px solid var(--border, #cdd5db);
+      border-radius: 12px;
+      box-shadow: 0 10px 28px #0003;
+      padding: 12px 14px;
+      font-size: 13px;
+    }
+
+    #pwaNotices > div[hidden] {
+      display: none !important;
+    }
+
+    .pwa-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 9px;
+    }
+
+    .pwa-actions button {
+      min-height: 36px;
+      padding: 7px 12px;
+    }
+
+    #pwaNoticeMessage {
+      margin: 6px 0 0;
+    }
+  `;
+
+  document.head.appendChild(style);
+
+  const notices = document.createElement("div");
+
+  notices.id = "pwaNotices";
+  notices.setAttribute("aria-live", "polite");
+
+  notices.innerHTML = `
+    <div
+      id="pwaOffline"
+      role="status"
+      hidden
+    ></div>
+
+    <div
+      id="pwaUpdate"
+      role="status"
+      hidden
+    >
+      <strong>
+        Penvoria update available
+      </strong>
+
+      <div class="pwa-actions">
+        <button
+          id="pwaApply"
+          type="button"
+          class="primary"
+        >
+          Update now
+        </button>
+
+        <button
+          id="pwaLater"
+          type="button"
+          class="secondary"
+        >
+          Later
+        </button>
+      </div>
+
+      <p
+        id="pwaNoticeMessage"
+        role="status"
+      ></p>
+    </div>
+  `;
+
+  document.body.appendChild(notices);
+
+  const offlineBox = notices.querySelector("#pwaOffline");
+
+  const updateBox = notices.querySelector("#pwaUpdate");
+
+  const message = notices.querySelector("#pwaNoticeMessage");
+
+  const applyButton = notices.querySelector("#pwaApply");
+
+  let registration = null;
+  let userApprovedUpdate = false;
+  let reloading = false;
+
+  /* ==========================================
+     CONNECTION STATUS
+     ========================================== */
+
+  function showConnection() {
+    if (navigator.onLine) {
+      offlineBox.hidden = true;
+      return;
+    }
+
+    const drafts = window.penvoriaCloud?.drafts || {};
+
+    const count = Object.keys(drafts).length;
+
+    offlineBox.textContent = count
+      ? `Offline — ${count} month(s) awaiting sync. ` +
+        "Keep this page open and reconnect."
+      : "Offline — cloud access is unavailable. " + "Reconnect to continue.";
+
+    offlineBox.hidden = false;
+  }
+
+  /* ==========================================
+     NEW VERSION DETECTION
+     ========================================== */
+
+  function updateAvailable() {
+    if (registration?.waiting && navigator.serviceWorker.controller) {
+      updateBox.hidden = false;
+    }
+  }
+
+  /* ==========================================
+     FINANCIAL SAFETY CHECK
+     ========================================== */
+
+  function updateBlocker() {
+    if (!navigator.onLine) {
+      return "Reconnect before updating.";
+    }
+
+    const cloud = window.penvoriaCloud;
+
+    if (document.body.classList.contains("auth-pending")) {
+      return "Account loading is still in progress.";
+    }
+
+    if (!cloud) {
+      return "Financial sync has not initialized.";
+    }
+
+    if (cloud.recoveryError) {
+      return "Local recovery needs attention " + "before updating.";
+    }
+
+    if (cloud.conflicts?.size) {
+      return "Resolve sync conflicts before updating.";
+    }
+
+    if (cloud.syncing || Object.keys(cloud.drafts || {}).length) {
+      return (
+        "Unsynced financial changes remain. " + "Wait for 'All changes saved'."
+      );
+    }
+
+    if (cloud.user && !cloud.ready) {
+      return "Wait until your account has loaded.";
+    }
+
+    const modal = document.getElementById("overlay");
+
+    if (modal && !modal.classList.contains("hidden")) {
+      return "Finish or close the entry form " + "before updating.";
+    }
+
+    const recurringEditor = document.getElementById("pr-form");
+
+    if (recurringEditor && !recurringEditor.hidden) {
+      return (
+        "Finish or close the recurring " + "template form before updating."
+      );
+    }
+
+    return null;
+  }
+
+  /* ==========================================
+     APPLY NEW VERSION
+     ========================================== */
+
+  async function applyUpdate() {
+    if (!registration?.waiting) return;
+
+    applyButton.disabled = true;
+
+    message.textContent = "Checking financial changes before updating...";
+
+    try {
+      const cloud = window.penvoriaCloud;
+
+      if (
+        cloud?.ready &&
+        Object.keys(cloud.drafts || {}).length &&
+        typeof flushCloudQueue === "function"
+      ) {
+        await flushCloudQueue();
+      }
+
+      if (cloud?.pending) {
+        await cloud.pending;
+      }
+
+      const blocker = updateBlocker();
+
+      if (blocker) {
+        message.textContent = blocker;
+        return;
+      }
+
+      if (!registration.waiting) {
+        message.textContent =
+          "The update is no longer waiting. " + "Reopen Penvoria to check.";
+
+        return;
+      }
+
+      userApprovedUpdate = true;
+
+      message.textContent = "Installing the update...";
+
+      registration.waiting.postMessage({
+        type: "PENVORIA_APPLY_UPDATE",
+      });
+    } catch (error) {
+      message.textContent =
+        "Update paused: " + (error.message || String(error));
+    } finally {
+      applyButton.disabled = false;
+    }
+  }
+
+  notices
+    .querySelector("#pwaApply")
+    .addEventListener("click", () => void applyUpdate());
+
+  notices.querySelector("#pwaLater").addEventListener("click", () => {
+    updateBox.hidden = true;
+  });
+
+  /* ==========================================
+     NETWORK EVENTS
+     ========================================== */
+
+  window.addEventListener("offline", showConnection);
+
+  window.addEventListener("online", () => {
+    showConnection();
+
+    if (registration) {
+      void registration.update().catch(console.warn);
+    }
+  });
+
+  const cloudStatus = document.getElementById("cloudStatus");
+
+  if (cloudStatus) {
+    new MutationObserver(showConnection).observe(cloudStatus, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
+  }
+
+  showConnection();
+
+  /* ==========================================
+     RELOAD ONLY AFTER USER APPROVAL
+     ========================================== */
+
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (userApprovedUpdate && !reloading) {
+      reloading = true;
+      window.location.reload();
+    }
+  });
+
+  /* ==========================================
+     REGISTER SERVICE WORKER
+     ========================================== */
+
+  async function start() {
+    try {
+      registration = await navigator.serviceWorker.register("./sw.js", {
+        updateViaCache: "none",
+      });
+
+      registration.addEventListener("updatefound", () => {
+        const worker = registration.installing;
+
+        worker?.addEventListener("statechange", () => {
+          if (worker.state === "installed") {
+            updateAvailable();
+          }
+        });
+      });
+
+      updateAvailable();
+
+      await registration.update();
+
+      updateAvailable();
+    } catch (error) {
+      console.warn("Penvoria PWA updates unavailable:", error);
+    }
+  }
+
+  // Check when returning to the app.
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && registration && navigator.onLine) {
+      void registration.update().then(updateAvailable).catch(console.warn);
+    }
+  });
+
+  void start();
+})();
+``````
+
