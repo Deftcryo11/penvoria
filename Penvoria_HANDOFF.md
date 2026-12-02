@@ -14780,3 +14780,463 @@ self.addEventListener("fetch", (event) => {
 });
 ``````
 
+### `tests/bills-calendar.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/bills-calendar.test.cjs)
+
+``````javascript
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { shiftMonth, daysBetween, buildCalendar, getReminders, overviewReminders } = require("../bills-calendar.js");
+
+const bill = (overrides = {}) => ({
+  id:"rent", title:"Rent", dueDate:"2026-11-10",
+  amount:1000, remaining:1000, status:"upcoming", timing:"scheduled", ...overrides,
+});
+
+test("calendar uses Monday-first weekday positions", () => {
+  const november=buildCalendar("2026-11", []);
+  assert.equal(november.offset, 6);
+  assert.equal(november.days.length,30);
+  assert.equal(november.days[0].date,"2026-11-01");
+  assert.equal(november.days[29].date,"2026-11-30");
+});
+test("leap February and December-to-January rollover", () => {
+  assert.equal(buildCalendar("2028-02", []).days.length,29);
+  assert.equal(buildCalendar("2026-02", []).days.length,28);
+  assert.equal(shiftMonth("2026-12",1),"2027-01");
+  assert.equal(shiftMonth("2027-01",-1),"2026-12");
+});
+test("multiple bills on same day are grouped without changing them", () => {
+  const source=[bill(),bill({id:"phone",title:"Phone",amount:100})];
+  const original=JSON.stringify(source);
+  const model=buildCalendar("2026-11",source);
+  assert.equal(model.days[9].bills.length,2);
+  assert.equal(model.days[8].bills.length,0);
+  assert.equal(model.days[9].mark,"scheduled");
+  assert.equal(JSON.stringify(source),original);
+});
+test("paid and partly paid markers derive from expense-linked status", () => {
+  const full=buildCalendar("2026-11",[bill({status:"paid",remaining:0})]);
+  const partial=buildCalendar("2026-11",[bill({status:"partial",remaining:400})]);
+  const late=buildCalendar("2026-11",[bill({status:"partial",timing:"date-passed"})]);
+  assert.equal(full.days[9].mark,"paid");
+  assert.equal(partial.days[9].mark,"partial");
+  assert.equal(late.days[9].mark,"overdue");
+});
+test("reminders omit paid and items more than seven days away", () => {
+  const result=getReminders([
+    bill({status:"paid",remaining:0}),
+    bill({id:"soon",dueDate:"2026-11-16"}),
+    bill({id:"later",dueDate:"2026-11-17"})
+  ],"2026-11-09");
+  assert.deepEqual(result.map(x=>x.id),["soon"]);
+  assert.equal(result[0].daysUntil,7);
+});
+test("late and partially paid bills are eligible reminders", () => {
+  const result=getReminders([
+    bill({id:"late",dueDate:"2026-11-04",status:"overdue"}),
+    bill({id:"partial",dueDate:"2026-11-09",status:"partial",remaining:120}),
+    bill({id:"tomorrow",dueDate:"2026-11-10"})
+  ],"2026-11-09");
+  assert.deepEqual(result.map(x=>x.id),["late","partial","tomorrow"]);
+  assert.deepEqual(result.map(x=>x.reminder),["overdue","today","soon"]);
+});
+test("seven-day reminders include next-month dates", () => {
+  assert.equal(daysBetween("2026-12-03","2026-11-29"),4);
+  assert.equal(getReminders([bill({dueDate:"2026-12-03"})],"2026-11-29").length,1);
+});
+test("invalid calendar and reminder inputs are safe", () => {
+  assert.equal(buildCalendar("2026-13",[]).days.length,0);
+  assert.deepEqual(getReminders(null,"2026-11-09"),[]);
+  assert.deepEqual(getReminders([bill({dueDate:"2026-02-31"})],"2026-11-09"),[]);
+  assert.equal(daysBetween("2026-02-31","2026-11-09"),null);
+});
+test("v1.5 calendar is read-only and loaded with existing recurring integration", () => {
+  const root=path.join(__dirname,"..");
+  const html=fs.readFileSync(path.join(root,"index.html"),"utf8");
+  const worker=fs.readFileSync(path.join(root,"sw.js"),"utf8");
+  const recurring=fs.readFileSync(path.join(root,"recurring.js"),"utf8");
+  const ui=fs.readFileSync(path.join(root,"bills-calendar-ui.js"),"utf8");
+  assert.match(recurring,/getMonthBillSchedule\(monthKey\)/);
+  assert.match(ui,/previousRender/);
+  assert.match(ui,/data-bc-date/);
+  assert.match(ui,/root\.querySelector\("#bc-selected"\)/);
+  assert.match(recurring,/data-pr-open/);
+  assert.doesNotMatch(ui,/function remindersHTML\(/);
+  assert.doesNotMatch(ui,/class="panel bc-reminders"/);
+  assert.match(recurring,/overviewReminders\(/);
+  assert.match(recurring,/Due soon next month/);
+  assert.doesNotMatch(ui,/queueSave\(|\.insert\(|\.update\(/);
+  for(const asset of ["bills-calendar.js","bills-calendar-ui.js","bills-calendar.css"]) {
+    assert.ok(html.includes(asset));
+    assert.ok(worker.includes(asset));
+  }
+});
+
+
+test("the Overview prioritizes overdue and due-soon bills without duplication", () => {
+  const bills = [
+    bill({id:"paid",status:"paid",remaining:0,dueDate:"2026-11-01"}),
+    bill({id:"far",dueDate:"2026-11-28"}),
+    bill({id:"soon",dueDate:"2026-11-11"}),
+    bill({id:"late",dueDate:"2026-11-02",status:"overdue",timing:"date-passed"}),
+  ];
+  const result=overviewReminders(bills,[],"2026-11-09",3);
+  assert.deepEqual(result.current.map(x=>x.id),["late","soon","far"]);
+  assert.equal(result.remainingCurrent,1);
+  assert.equal(result.alerts.length,2);
+  assert.deepEqual(result.nextMonth,[]);
+});
+
+test("the merged Overview keeps next-month reminders inside its single section", () => {
+  const current=[bill({id:"nov",dueDate:"2026-11-30"})];
+  const next=[bill({id:"dec",dueDate:"2026-12-03"})];
+  const r=overviewReminders(current,next,"2026-11-29",3);
+  assert.deepEqual(r.current.map(x=>x.id),["nov"]);
+  assert.deepEqual(r.nextMonth.map(x=>x.id),["dec"]);
+  assert.equal(r.alerts.length,2);
+});
+
+test("paid bills do not trigger attention reminders", () => {
+  const r=overviewReminders([bill({status:"paid",remaining:0})],[],"2026-11-09",3);
+  assert.equal(r.alerts.length,0);
+  assert.equal(r.current.length,1);
+});
+
+test("Overview grouping never mutates original payment records or bill order", () => {
+  const source=[bill({id:"later",dueDate:"2026-11-30"}),bill({id:"urgent",dueDate:"2026-11-10"})];
+  const before=JSON.stringify(source);
+  overviewReminders(source,[],"2026-11-09",3);
+  assert.equal(JSON.stringify(source),before);
+});
+
+
+test("calendar displays near Recurring header and marks paid/partial/overdue", () => {
+  const path = require("node:path"), fs = require("node:fs");
+  const root = path.join(__dirname,"..");
+  const ui = fs.readFileSync(path.join(root,"bills-calendar-ui.js"),"utf8");
+  const css = fs.readFileSync(path.join(root,"bills-calendar.css"),"utf8");
+  assert.match(ui,/pr-panel > \.panel-head/);
+  assert.match(ui,/bc-legend/);
+  assert.match(ui,/bc-day-count/);
+  assert.match(ui,/aria-pressed/);
+  assert.match(css,/bc-day\[data-bc-mark="paid"\]/);
+  assert.match(css,/bc-day\[data-bc-mark="overdue"\]/);
+  assert.match(css,/bc-day\[data-bc-mark="partial"\]/);
+});
+
+test("old duplicate Bill Reminders section is not generated", () => {
+  const fs = require("node:fs"), path = require("node:path");
+  const root = path.join(__dirname,"..");
+  const ui = fs.readFileSync(path.join(root,"bills-calendar-ui.js"),"utf8");
+  assert.doesNotMatch(ui, /function remindersHTML\(/);
+  assert.match(ui, /root\.querySelector\("\.bc-reminders"\)\?\.remove\(\)/);
+});
+``````
+
+### `tests/cloud-write-safety.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/cloud-write-safety.test.cjs)
+
+``````javascript
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const source = fs.readFileSync(path.join(__dirname, "../cloud.js"), "utf8");
+
+function loadWriter(client) {
+  const start = source.indexOf("async function writeMonth(");
+  const end = source.indexOf("/* ==========================================\n   6. AUTOMATIC RETRY", start);
+  assert.ok(start >= 0 && end > start, "Must locate actual cloud writer");
+  const context = { __mockCloud: { client } };
+  return vm.runInNewContext(
+    "const cloud = __mockCloud;\n" + source.slice(start, end) + "\nwriteMonth;",
+    context
+  );
+}
+
+test("existing-month write must match user, month and base revision", async () => {
+  const filters = [];
+  const chain = {
+    update: data => { filters.push(["update", data]); return chain; },
+    eq: (k,v) => { filters.push([k,v]); return chain; },
+    select: () => chain,
+    maybeSingle: async () => ({data:{revision:"r2"},error:null})
+  };
+  const writer = loadWriter({from: table => {
+    assert.equal(table,"monthly_budgets"); return chain;
+  }});
+  const result = await writer("2026-11",{data:{income:[]},baseRevision:"r1"},"owner-a");
+  assert.equal(result.revision,"r2");
+  assert.ok(filters.some(([k,v]) => k==="user_id" && v==="owner-a"));
+  assert.ok(filters.some(([k,v]) => k==="month" && v==="2026-11-01"));
+  assert.ok(filters.some(([k,v]) => k==="revision" && v==="r1"));
+});
+
+test("zero matching rows is a sync conflict, never a successful save", async () => {
+  const chain={
+    update:()=>chain,eq:()=>chain,select:()=>chain,
+    maybeSingle:async()=>({data:null,error:null})
+  };
+  const result=await loadWriter({from:()=>chain})(
+    "2026-11",{data:{expenses:[{amount:5}]},baseRevision:"old"},"owner-a");
+  assert.equal(result.conflict,true);
+});
+
+test("duplicate insert from another device is handled as a conflict", async () => {
+  const chain={
+    insert:()=>chain,select:()=>chain,
+    single:async()=>({data:null,error:{code:"23505"}})
+  };
+  const result=await loadWriter({from:()=>chain})(
+    "2026-11",{data:{},baseRevision:null},"owner-a");
+  assert.equal(result.conflict,true);
+});
+
+test("conflict recovery requires comparison of cloud revisions and preserves drafts", () => {
+  const recovery=fs.readFileSync(path.join(__dirname,"../conflict-recovery.js"),"utf8");
+  assert.match(recovery,/snapshot\.cloudRevision/);
+  assert.match(recovery,/localToken/);
+  assert.match(recovery,/writeMonth\(/);
+  assert.match(recovery,/remainingDrafts/);
+  assert.match(source,/cloud\.conflicts\.add\(key\)/);
+  assert.match(source,/storeDrafts\(\)/);
+});
+``````
+
+### `tests/finance.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/finance.test.cjs)
+
+``````javascript
+"use strict";
+const test = require("node:test"), assert = require("node:assert/strict"), fs = require("node:fs"), vm = require("node:vm"), path = require("node:path");
+const s = fs.readFileSync(path.join(__dirname,"..","app.js"),"utf8");
+const extract = (start,end) => {
+  const a=s.indexOf(start), b=s.indexOf(end,a+start.length);
+  assert.ok(a>=0 && b>a,"Production section missing: "+start);
+  return s.slice(a,b);
+};
+const code=[extract("const CATEGORIES =","function load()"),extract("function categoryOf(","// DISPLAY HELPERS"),extract("function previousMonthKey(","function copyPreviousMonthPlanning()"),"globalThis.finance={totals,previousMonthKey,moveEntryDateToMonth};"].join("\n");
+const finance=vm.runInNewContext(code,{});
+const blank=()=>({income:[],needs:[],expenses:[],savings:[]});
+test("empty month is zero",()=>{const v=finance.totals(blank());assert.equal(v.cashRemainder,0);assert.equal(v.spendingBudget,0);});
+test("plans, actual cash and overspending are distinct",()=>{
+const r={income:[{amount:5000,received:4000}],needs:[{category:"Rent / Housing",amount:2000},{category:"Groceries",amount:700}],expenses:[{category:"Rent / Housing",amount:1500},{category:"Groceries",amount:900},{category:"Transport / Fuel",amount:300}],savings:[{amount:1000,transferred:600}]};
+const v=finance.totals(r);
+assert.equal(v.cashRemainder,700);assert.equal(v.spendingBudget,1300);assert.equal(v.overBudget,200);assert.equal(v.otherActual,500);assert.equal(v.remaining,800);
+});
+test("same category allocations combine",()=>{const r=blank();r.income.push({amount:2000});r.needs.push({category:"Groceries",amount:400},{category:"Groceries",amount:600});r.expenses.push({category:"Groceries",amount:1250});const v=finance.totals(r);assert.equal(v.categoryBudgets.length,1);assert.equal(v.overBudget,250);});
+test("year rollover and leap month date clamping",()=>{assert.equal(finance.previousMonthKey("2026-01"),"2025-12");assert.equal(finance.moveEntryDateToMonth("2026-01-31","2024-02"),"2024-02-29");});
+``````
+
+### `tests/mobile-navigation.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/mobile-navigation.test.cjs)
+
+``````javascript
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const root = path.join(__dirname, "..");
+const read = name => fs.readFileSync(path.join(root,name),"utf8");
+
+test("mobile bottom navigation keeps five primary tabs and provides all pages",()=>{
+ const html=read("index.html");
+ const views=[...html.matchAll(/data-mobile-view="([^"]+)"/g)].map(m=>m[1]);
+ assert.deepEqual(views,["dashboard","planning","spending","goals","insights","history","recurring"]);
+ assert.match(html,/id="mobileMoreButton"/);
+ assert.match(html,/id="mobileMoreMenu"[^>]+hidden/);
+ assert.match(html,/aria-expanded="false"/);
+});
+
+test("new navigation code is registered, cached, and keeps desktop sidebar intact",()=>{
+ const html=read("index.html"),sw=read("sw.js"),app=read("app.js"),js=read("mobile-more-nav.js");
+ assert.match(html,/src="mobile-more-nav\.js"/);
+ assert.ok(html.indexOf('src="app.js"')<html.indexOf('src="mobile-more-nav.js"'));
+ assert.ok(sw.includes('"mobile-more-nav.js"'));
+ for(const view of ["goals","insights","history","recurring"]) assert.ok(html.includes('data-view="'+view+'"'));
+ assert.match(app,/button\.dataset\.mobileView/);
+ assert.match(js,/secondaryViews\.has\(view\)/);
+ assert.match(js,/aria-current/);
+ assert.match(js,/event\.key === "Escape"/);
+});
+
+test("standalone bar stays outside the scroll area and uses stable viewport height",()=>{
+ const css=read("style.css");
+ assert.match(css,/body\.authenticated\s*\{\s*height:\s*100svh;/);
+ assert.match(css,/body\.authenticated \.mobile-bottom-nav\s*\{[\s\S]*?flex-shrink: 0;/);
+ assert.match(css,/\.mobile-more-menu\[hidden\] \{ display: none !important; \}/);
+ assert.match(css,/env\(safe-area-inset-bottom/);
+});
+``````
+
+### `tests/month-delete-safety.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/month-delete-safety.test.cjs)
+
+``````javascript
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const {inspect, requireSafe} = require("../month-delete-safety.js");
+
+test("month without goals remains eligible for existing deletion checks", () => {
+  const months = {"2026-10": {savings:[{amount:10}]}};
+  assert.deepEqual(inspect(months,"2026-10"), {
+    allowed:true,goalCount:0,linkedTransfers:0,linkedMonths:[]
+  });
+  assert.doesNotThrow(() => requireSafe(months,"2026-10"));
+});
+test("a goal created in the month blocks deletion even with no transfers", () => {
+  const months = {"2026-10": {goals:[{id:"g1",title:"Trip",target:1000}]}};
+  assert.equal(inspect(months,"2026-10").allowed,false);
+  assert.throws(() => requireSafe(months,"2026-10"),/Deletion blocked/);
+});
+test("archived goal still blocks deletion", () => {
+  const months = {"2026-10": {goals:[{id:"g1",archived:true}]}};
+  assert.equal(inspect(months,"2026-10").goalCount,1);
+  assert.throws(() => requireSafe(months,"2026-10"),/Archiving/);
+});
+test("later linked transfers are counted without mutation", () => {
+  const months = {
+    "2026-10":{goals:[{id:"g1"}], savings:[{goalId:"g1",transferred:5}]},
+    "2026-11":{savings:[{goalId:"g1",transferred:10},{goalId:"other",transferred:20}]},
+    "2026-12":{savings:[{goalId:"g1",transferred:3}]}
+  };
+  const before = JSON.stringify(months);
+  assert.deepEqual(inspect(months,"2026-10"), {
+    allowed:false,goalCount:1,linkedTransfers:3,linkedMonths:["2026-10","2026-11","2026-12"]
+  });
+  assert.equal(JSON.stringify(months),before);
+});
+test("goal definitions lacking IDs still prevent accidental deletion", () => {
+  const months={"2026-10":{goals:[{title:"Legacy goal"}]}};
+  assert.throws(() => requireSafe(months,"2026-10"),/1 savings goal/);
+});
+test("delete workflow guards both local and freshly fetched cloud record", () => {
+  const base=path.join(__dirname,"..");
+  const deletion=fs.readFileSync(path.join(base,"history-month-delete.js"),"utf8");
+  const index=fs.readFileSync(path.join(base,"index.html"),"utf8");
+  const worker=fs.readFileSync(path.join(base,"sw.js"),"utf8");
+  assert.match(deletion,/PenvoriaMonthDeleteSafety\.requireSafe\(state\.months, key\)/);
+  assert.match(deletion,/PenvoriaMonthDeleteSafety\.requireSafe\(\s*\{ \[key\]: remote\.data \}, key/);
+  assert.match(deletion,/\.select\("revision,data"\)/);
+  assert.ok(index.indexOf('src="month-delete-safety.js"') < index.indexOf('src="history-month-delete.js"'));
+  assert.match(worker,/"month-delete-safety\.js"/);
+});
+``````
+
+### `tests/recurring-groups.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/recurring-groups.test.cjs)
+
+``````javascript
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { groupKey, groupRecurringTemplates } = require("../recurring-groups.js");
+const templates = () => [
+  { id: "utility", title: "Utility Bills", entry_type: "expenses", active: true },
+  { id: "phone", title: "Phone Bill", entry_type: "needs", active: true },
+  { id: "salary", title: "Salary", entry_type: "income", active: true },
+  { id: "travel", title: "Travel", entry_type: "savings", active: true },
+];
+test("all four recurring types remain visible in distinct groups", () => {
+  const result = groupRecurringTemplates(templates());
+  assert.deepEqual(result.map(g => g.title), [
+    "Bills & Payments", "Expected Income", "Planned Savings", "Other Allocations"
+  ]);
+  assert.deepEqual(result.map(g => g.items.map(t => t.title)), [
+    ["Utility Bills"], ["Salary"], ["Travel"], ["Phone Bill"]
+  ]);
+});
+test("Needs allocation does not silently become a payable bill", () => {
+  assert.equal(groupKey("needs"), "allocations");
+  assert.equal(groupKey("expenses"), "bills");
+  assert.equal(groupKey("income"), "income");
+  assert.equal(groupKey("savings"), "savings");
+});
+test("paused and not-yet-started templates stay in their group", () => {
+  const result = groupRecurringTemplates([
+    { id: "paused", entry_type: "needs", active: false },
+    { id: "future", entry_type: "income", start_month: "2027-05-01", active: true }
+  ]);
+  assert.equal(result.reduce((n,g) => n+g.items.length,0),2);
+  assert.equal(result[3].items[0].id,"paused");
+  assert.equal(result[1].items[0].id,"future");
+});
+test("grouping preserves every template and its original data", () => {
+  const input = templates(), before = JSON.stringify(input);
+  const result = groupRecurringTemplates(input);
+  assert.equal(JSON.stringify(input),before);
+  assert.equal(result[3].items[0],input[1]);
+});
+test("legacy types remain accessible rather than vanishing", () => {
+  const result = groupRecurringTemplates([{ id:"legacy", entry_type:"unknown" }]);
+  assert.equal(result[3].items[0].id,"legacy");
+});
+test("empty and malformed collections remain safe", () => {
+  assert.deepEqual(groupRecurringTemplates(null).map(g=>g.items.length),[0,0,0,0]);
+  assert.deepEqual(groupRecurringTemplates([null,false]).map(g=>g.items.length),[0,0,0,0]);
+});
+test("grouped page preserves template management and bill payment controls", () => {
+  const root=path.join(__dirname,"..");
+  const recurring=fs.readFileSync(path.join(root,"recurring.js"),"utf8");
+  const html=fs.readFileSync(path.join(root,"index.html"),"utf8");
+  const worker=fs.readFileSync(path.join(root,"sw.js"),"utf8");
+  assert.match(recurring,/group\.items\.map\(rowHTML\)/);
+  assert.match(recurring,/upcomingBillsHTML\(false\)/);
+  for (const action of ["edit","post","toggle","delete"]) assert.ok(recurring.includes("data-pr-"+action));
+  assert.match(html,/recurring-groups\.js/);
+  assert.match(worker,/recurring-groups\.js/);
+});
+``````
+
+### `tests/safety.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/safety.test.cjs)
+
+``````javascript
+"use strict";
+const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+const root=path.join(__dirname,"..");
+const get=p=>fs.readFileSync(path.join(root,p),"utf8");
+test("private backup no longer tracked in current tree",()=>{assert.match(get(".gitignore"),/penvoria-backup-\*\.json/);assert.equal(fs.existsSync(path.join(root,"penvoria-backup-2026-10-26.json")),false);});
+test("monthly writes and deletes check revisions",()=>{assert.match(get("cloud.js"),/\.eq\("revision", draft\.baseRevision\)/);assert.match(get("history-month-delete.js"),/\.eq\("revision", expectedRevision\)/);});
+test("monthly sync protects unsaved drafts",()=>{const s=get("cloud-refresh.js");assert.match(s,/cloud\.syncing/);assert.match(s,/cloud\.conflicts\.size/);assert.match(s,/Object\.keys\(cloud\.drafts\)\.length/);});
+test("recurring synchronization protects forms",()=>{const s=get("recurring.js");assert.match(s,/syncRecurringTemplates/);assert.match(s,/selectedId !== "closed"/);});
+
+test("entry calendar preserves form date and month constraints",()=>{const js=get("entry-date-picker.js");assert.match(js,/name="date"/);assert.match(js,/input\.type = "hidden"/);assert.match(js,/input\.value = value/);assert.match(js,/dispatchEvent\(new Event\("change"/);assert.match(js,/dateInMonth\(value, monthKey, lastDay\)/);const page=get("index.html");assert.match(page,/entry-date-picker\.js/);assert.match(page,/entry-date-picker\.css/);});
+
+test("themed budget month selector retains the existing app month-change handler",()=>{
+  const js=get("budget-month-picker.js");
+  const app=get("app.js");
+  const page=get("index.html");
+  const worker=get("sw.js");
+  assert.match(js,/input\.dispatchEvent\(new Event\("change"/);
+  assert.match(js,/isValidMonth\(key\)/);
+  assert.match(js,/input\.type = "hidden"/);
+  assert.match(js,/displayedYear \+ Number\(yearNav\.dataset\.bmNav\)/);
+  assert.match(app,/window\.PenvoriaBudgetMonthPicker\?\.sync\(month\)/);
+  assert.match(app,/#monthPicker"\)\.onchange/);
+  assert.match(page,/budget-month-picker\.js/);
+  assert.match(page,/budget-month-picker\.css/);
+  assert.match(worker,/"budget-month-picker\.js"/);
+});
+``````
+
