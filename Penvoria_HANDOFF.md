@@ -4482,3 +4482,3567 @@ async function initializeCloud() {
 void initializeCloud();
 ``````
 
+### `config.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/config.js)
+
+``````javascript
+"use strict";
+
+// Penvoria - Public Supabase configuration
+
+window.PENVORIA_CONFIG = {
+  url: "https://thzscsrwvnmlclvnivvf.supabase.co",
+  publishableKey: "REDACTED_SUPABASE_PUBLISHABLE_KEY_INSERT_YOUR_OWN",
+};
+``````
+
+### `conflict-recovery.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/conflict-recovery.js)
+
+``````javascript
+"use strict";
+
+/*
+  Penvoria v1.1 — Cloud Conflict Recovery
+  Requires app.js and cloud.js to load first.
+*/
+
+(() => {
+  const cloud = window.penvoriaCloud;
+  const toolbar = document.querySelector(".cloud-toolbar");
+
+  if (!cloud || !toolbar || typeof writeMonth !== "function") {
+    return;
+  }
+
+  /* ==========================================
+     SAFE CLOUD COMPARISON
+     ========================================== */
+
+  async function readCloudMonth(key, userId) {
+    const { data: row, error } = await cloud.client
+      .from("monthly_budgets")
+      .select("data,revision")
+      .eq("user_id", userId)
+      .eq("month", `${key}-01`)
+      .maybeSingle();
+
+    if (error) throw error;
+    return row;
+  }
+
+  function checkSnapshot(snapshot) {
+    if (
+      !cloud.ready ||
+      !cloud.user ||
+      !navigator.onLine ||
+      cloud.recoveryError ||
+      !snapshot ||
+      !validMonth(snapshot.month) ||
+      cloud.user.id !== snapshot.userId ||
+      !cloud.conflicts.has(snapshot.month) ||
+      !cloud.drafts[snapshot.month] ||
+      cloud.drafts[snapshot.month].token !== snapshot.localToken
+    ) {
+      throw new Error(
+        "This conflict has changed or the connection " +
+          "is unavailable. Review it again.",
+      );
+    }
+  }
+
+  async function inspectConflict(key) {
+    if (
+      !validMonth(key) ||
+      !cloud.ready ||
+      !cloud.user ||
+      !cloud.conflicts.has(key) ||
+      cloud.recoveryError ||
+      !navigator.onLine
+    ) {
+      throw new Error("This month is not available for conflict review.");
+    }
+
+    await cloud.pending;
+
+    const userId = cloud.user.id;
+    const draft = cloud.drafts[key];
+
+    if (!draft) {
+      throw new Error("The unsynced local draft is unavailable.");
+    }
+
+    const row = await readCloudMonth(key, userId);
+
+    const snapshot = {
+      month: key,
+      userId,
+      localToken: draft.token,
+      originalBaseRevision: draft.baseRevision,
+      cloudRevision: row?.revision ?? null,
+      localData: JSON.parse(JSON.stringify(normalizeMonth(draft.data))),
+      cloudData: row
+        ? JSON.parse(JSON.stringify(normalizeMonth(row.data)))
+        : null,
+      inspectedAt: new Date().toISOString(),
+    };
+
+    checkSnapshot(snapshot);
+    return snapshot;
+  }
+
+  /* ==========================================
+     EXPLICIT RESOLUTION
+     ========================================== */
+
+  async function resolveConflict(snapshot, choice) {
+    if (!["local", "cloud"].includes(choice)) {
+      throw new Error("Invalid recovery choice.");
+    }
+
+    await cloud.pending;
+    checkSnapshot(snapshot);
+
+    const key = snapshot.month;
+    const userId = snapshot.userId;
+
+    const row = await readCloudMonth(key, userId);
+
+    checkSnapshot(snapshot);
+
+    // Refuse to act on a stale comparison.
+    if ((row?.revision ?? null) !== snapshot.cloudRevision) {
+      throw new Error(
+        "The cloud changed since your comparison. " +
+          "Review the versions again before continuing.",
+      );
+    }
+
+    if (choice === "local") {
+      const draft = cloud.drafts[key];
+
+      // Uses cloud.js's existing revision-checked writer.
+      const result = await writeMonth(
+        key,
+        {
+          data: JSON.parse(JSON.stringify(normalizeMonth(draft.data))),
+          baseRevision: snapshot.cloudRevision,
+        },
+        userId,
+      );
+
+      if (result.conflict) {
+        throw new Error(
+          "The cloud changed while saving. " +
+            "The newer version was not overwritten.",
+        );
+      }
+
+      cloud.versions[key] = result.revision;
+
+      const newest = cloud.drafts[key];
+
+      if (newest?.token === snapshot.localToken) {
+        delete cloud.drafts[key];
+      } else if (newest) {
+        // Preserve edits made during the request.
+        newest.baseRevision = result.revision;
+      }
+
+      cloud.conflicts.delete(key);
+
+      if (!storeDrafts()) {
+        cloud.recoveryError = true;
+
+        throw new Error(
+          "The cloud was updated, but local recovery " +
+            "storage failed. Export a backup before closing.",
+        );
+      }
+    } else {
+      // First update persistent storage successfully.
+      // Only then discard the in-memory local draft.
+      const remainingDrafts = {
+        ...cloud.drafts,
+      };
+
+      delete remainingDrafts[key];
+
+      try {
+        const storageKey = draftStorageKey(userId);
+
+        if (Object.keys(remainingDrafts).length) {
+          localStorage.setItem(storageKey, JSON.stringify(remainingDrafts));
+        } else {
+          localStorage.removeItem(storageKey);
+        }
+      } catch (error) {
+        throw new Error(
+          "Could not update local recovery storage. " +
+            "The draft is still preserved: " +
+            error.message,
+        );
+      }
+
+      delete cloud.drafts[key];
+      cloud.conflicts.delete(key);
+
+      cloud.versions[key] = row?.revision ?? null;
+
+      if (row) {
+        state.months[key] = normalizeMonth(row.data);
+      } else {
+        delete state.months[key];
+      }
+    }
+
+    updateSyncStatus();
+    render();
+
+    void flushCloudQueue();
+  }
+
+  /* ==========================================
+     RECOVERY BUTTON AND DIALOG
+     ========================================== */
+
+  const reviewButton = document.createElement("button");
+
+  reviewButton.type = "button";
+  reviewButton.className = "secondary";
+  reviewButton.textContent = "Review sync conflict";
+  reviewButton.hidden = true;
+
+  toolbar.appendChild(reviewButton);
+
+  const dialog = document.createElement("dialog");
+  dialog.id = "penvoriaConflictDialog";
+  dialog.setAttribute("aria-labelledby", "pcr-title");
+
+  dialog.innerHTML = `
+    <div class="pcr-wrap">
+
+      <div class="pcr-heading">
+        <h2 id="pcr-title">
+          Resolve sync conflict
+        </h2>
+
+        <button
+          type="button"
+          class="secondary"
+          id="pcr-close"
+        >
+          Close
+        </button>
+      </div>
+
+      <p>
+        Compare both copies before deciding.
+        Penvoria will not merge or replace
+        financial records automatically.
+      </p>
+
+      <label>
+        Conflicted month
+
+        <select
+          id="pcr-month"
+          aria-label="Conflicted month"
+        ></select>
+      </label>
+
+      <p
+        id="pcr-message"
+        role="status"
+        aria-live="polite"
+      ></p>
+
+      <div id="pcr-compare" hidden>
+
+        <div class="pcr-columns">
+
+          <section>
+            <h3>Unsynced local version</h3>
+
+            <div id="pcr-local-summary"></div>
+
+            <details>
+              <summary>View all local records</summary>
+              <pre id="pcr-local-json"></pre>
+            </details>
+          </section>
+
+          <section>
+            <h3>Current cloud version</h3>
+
+            <div id="pcr-cloud-summary"></div>
+
+            <details>
+              <summary>View all cloud records</summary>
+              <pre id="pcr-cloud-json"></pre>
+            </details>
+          </section>
+
+        </div>
+
+        <p class="pcr-warning">
+          Download both versions before resolving.
+          Keep cloud discards the unsynced local draft.
+          Use local replaces the cloud month.
+        </p>
+
+        <button
+          id="pcr-backup"
+          type="button"
+          class="secondary"
+        >
+          Download both copies (JSON)
+        </button>
+
+        <label class="pcr-check">
+          <input
+            type="checkbox"
+            id="pcr-saved"
+            disabled
+          >
+
+          I verified that the backup was saved
+          and can be opened.
+        </label>
+
+        <div class="pcr-actions">
+
+          <button
+            id="pcr-keep-cloud"
+            type="button"
+            disabled
+          >
+            Keep cloud version
+          </button>
+
+          <button
+            id="pcr-keep-local"
+            type="button"
+            disabled
+          >
+            Use local version
+          </button>
+
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(dialog);
+
+  /* ==========================================
+     STYLING
+     ========================================== */
+
+  const style = document.createElement("style");
+
+  style.textContent = `
+    #penvoriaConflictDialog {
+      width: min(95vw, 940px);
+      max-height: 90dvh;
+      overflow: auto;
+      padding: 0;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      background: var(--panel);
+      color: var(--text);
+    }
+
+    #penvoriaConflictDialog::backdrop {
+      background: rgba(0, 0, 0, 0.65);
+    }
+
+    .pcr-wrap {
+      padding: 20px;
+    }
+
+    .pcr-heading {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .pcr-heading h2 {
+      margin: 0;
+    }
+
+    .pcr-wrap select {
+      display: block;
+      width: 100%;
+      max-width: 300px;
+      padding: 9px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 16px;
+    }
+
+    .pcr-columns {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin: 16px 0;
+    }
+
+    .pcr-columns section {
+      min-width: 0;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .pcr-columns h3 {
+      margin: 0 0 10px;
+    }
+
+    .pcr-columns pre {
+      max-height: 240px;
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 12px;
+    }
+
+    .pcr-warning {
+      padding: 10px;
+      border: 1px solid #c58a30;
+      border-radius: 8px;
+    }
+
+    .pcr-check {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      margin: 14px 0;
+    }
+
+    .pcr-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .pcr-actions button {
+      padding: 10px 12px;
+    }
+
+    #pcr-message {
+      min-height: 1.2em;
+    }
+
+    #pcr-message[data-error="true"] {
+      color: var(--danger, #d25b58);
+    }
+
+    #penvoriaConflictDialog [hidden],
+    .cloud-toolbar > button[hidden] {
+      display: none !important;
+    }
+
+    @media (max-width: 650px) {
+      .pcr-columns {
+        grid-template-columns: 1fr;
+      }
+
+      .pcr-wrap {
+        padding: 14px;
+      }
+    }
+  `;
+
+  document.head.appendChild(style);
+
+  /* ==========================================
+     UI LOGIC
+     ========================================== */
+
+  const el = (id) => dialog.querySelector("#" + id);
+
+  const monthSelect = el("pcr-month");
+  const message = el("pcr-message");
+  const compare = el("pcr-compare");
+  const checkbox = el("pcr-saved");
+
+  const keepCloud = el("pcr-keep-cloud");
+  const keepLocal = el("pcr-keep-local");
+
+  let snapshot = null;
+  let busy = false;
+  let requestId = 0;
+  let backupRequested = false;
+
+  function notice(text, error = false) {
+    message.textContent = text;
+    message.dataset.error = error ? "true" : "false";
+  }
+
+  function invalidate() {
+    requestId++;
+
+    snapshot = null;
+    backupRequested = false;
+
+    checkbox.checked = false;
+    checkbox.disabled = true;
+
+    keepCloud.disabled = true;
+    keepLocal.disabled = true;
+
+    compare.hidden = true;
+  }
+
+  function summary(record) {
+    if (!record) {
+      return "No month record currently exists in the cloud.";
+    }
+
+    return ["income", "needs", "expenses", "savings"]
+      .map((type) => {
+        const list = Array.isArray(record[type]) ? record[type] : [];
+
+        const total = list.reduce(
+          (sum, item) => sum + Number(item.amount || 0),
+          0,
+        );
+
+        return `${type}: ${list.length} entries, ` + `MVR ${total.toFixed(2)}`;
+      })
+      .join("\n");
+  }
+
+  async function loadMonth() {
+    invalidate();
+
+    const currentRequest = requestId;
+
+    notice("Reading latest cloud records...");
+
+    try {
+      const result = await inspectConflict(monthSelect.value);
+
+      if (requestId !== currentRequest || !dialog.open) {
+        return;
+      }
+
+      snapshot = result;
+
+      const localSummary = el("pcr-local-summary");
+      const cloudSummary = el("pcr-cloud-summary");
+
+      localSummary.textContent = summary(result.localData);
+
+      cloudSummary.textContent = summary(result.cloudData);
+
+      localSummary.style.whiteSpace = "pre-line";
+      cloudSummary.style.whiteSpace = "pre-line";
+
+      el("pcr-local-json").textContent = JSON.stringify(
+        result.localData,
+        null,
+        2,
+      );
+
+      el("pcr-cloud-json").textContent = JSON.stringify(
+        result.cloudData,
+        null,
+        2,
+      );
+
+      compare.hidden = false;
+
+      notice("Compare both versions and save a backup before choosing.");
+    } catch (error) {
+      if (requestId === currentRequest) {
+        notice(error.message, true);
+      }
+    }
+  }
+
+  function updateButtons() {
+    const allowed = !!snapshot && checkbox.checked && backupRequested && !busy;
+
+    keepCloud.disabled = !allowed;
+    keepLocal.disabled = !allowed;
+  }
+
+  function saveBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+
+    link.href = url;
+    link.download = filename;
+
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 30000);
+  }
+
+  async function downloadBackup() {
+    if (!snapshot || busy) return;
+
+    const contents = JSON.stringify(
+      {
+        application: "Penvoria",
+        type: "sync-conflict-backup",
+        exported_at: new Date().toISOString(),
+        snapshot,
+      },
+      null,
+      2,
+    );
+
+    const filename =
+      `penvoria-conflict-${snapshot.month}-` + `${Date.now()}.json`;
+
+    const blob = new Blob([contents], { type: "application/json" });
+
+    try {
+      const isIOS =
+        /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+      if (
+        isIOS &&
+        navigator.share &&
+        navigator.canShare &&
+        typeof File !== "undefined"
+      ) {
+        const file = new File([blob], filename, { type: blob.type });
+
+        if (
+          navigator.canShare({
+            files: [file],
+          })
+        ) {
+          await navigator.share({
+            files: [file],
+            title: "Penvoria conflict backup",
+          });
+        } else {
+          saveBlob(blob, filename);
+        }
+      } else {
+        saveBlob(blob, filename);
+      }
+
+      backupRequested = true;
+      checkbox.disabled = false;
+
+      notice("Check that the JSON backup was saved and opens correctly.");
+    } catch (error) {
+      notice("Backup could not be saved: " + error.message, true);
+    }
+  }
+
+  async function resolve(choice) {
+    if (!snapshot || !checkbox.checked || !backupRequested || busy) {
+      return;
+    }
+
+    const action =
+      choice === "local"
+        ? "Replace the cloud month with your local version?"
+        : "Discard the local draft and keep the cloud version?";
+
+    if (
+      !window.confirm(action + "\n\nConfirm that you have saved both versions.")
+    ) {
+      return;
+    }
+
+    busy = true;
+    el("pcr-close").disabled = true;
+    updateButtons();
+
+    const current = snapshot;
+
+    try {
+      await resolveConflict(current, choice);
+
+      if (cloud.user?.id !== current.userId) {
+        return;
+      }
+
+      invalidate();
+
+      notice("Conflict resolved. Check the sync status before closing.");
+
+      refresh();
+    } catch (error) {
+      notice(error.message, true);
+      invalidate();
+    } finally {
+      busy = false;
+      el("pcr-close").disabled = false;
+      updateButtons();
+    }
+  }
+
+  function refresh() {
+    const keys = cloud.ready && cloud.user ? [...cloud.conflicts].sort() : [];
+
+    reviewButton.hidden = keys.length === 0;
+
+    if (!dialog.open) return;
+
+    const previous = monthSelect.value;
+
+    monthSelect.replaceChildren();
+
+    for (const key of keys) {
+      const option = document.createElement("option");
+
+      option.value = key;
+      option.textContent = key;
+
+      monthSelect.appendChild(option);
+    }
+
+    if (keys.includes(previous)) {
+      monthSelect.value = previous;
+    }
+
+    if (!keys.length) {
+      invalidate();
+
+      notice("No unresolved conflicts for this account.");
+    }
+  }
+
+  /* ==========================================
+     EVENT LISTENERS
+     ========================================== */
+
+  reviewButton.addEventListener("click", () => {
+    dialog.showModal();
+    refresh();
+
+    if (monthSelect.value) {
+      void loadMonth();
+    }
+  });
+
+  el("pcr-close").addEventListener("click", () => dialog.close());
+
+  dialog.addEventListener("close", invalidate);
+
+  dialog.addEventListener("cancel", (event) => {
+    if (busy) event.preventDefault();
+  });
+
+  monthSelect.addEventListener("change", () => {
+    if (!busy) void loadMonth();
+  });
+
+  el("pcr-backup").addEventListener("click", () => void downloadBackup());
+
+  checkbox.addEventListener("change", updateButtons);
+
+  keepCloud.addEventListener("click", () => void resolve("cloud"));
+
+  keepLocal.addEventListener("click", () => void resolve("local"));
+
+  // Watch existing status and login changes.
+  const status = document.getElementById("cloudStatus");
+
+  if (status) {
+    new MutationObserver(refresh).observe(status, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+      attributes: true,
+    });
+  }
+
+  new MutationObserver(refresh).observe(document.body, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+
+  refresh();
+})();
+``````
+
+### `entry-date-picker.css`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/entry-date-picker.css)
+
+``````css
+/* Entry form calendar: matches Penvoria light/dark theme. */
+#formFields .pd-trigger {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 46px;
+  padding: 11px 13px;
+  text-align: left;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.pd-trigger > svg:first-child { color: var(--accent); flex: none; }
+.pd-trigger .pd-date-text { min-width: 0; flex: 1; }
+.pd-trigger .pd-chevron { flex: none; color: var(--muted); }
+.pd-trigger[aria-expanded="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent2);
+}
+.pd-trigger[aria-expanded="true"] .pd-chevron { transform: rotate(180deg); }
+
+/* Calendar stays inside the modal instead of overflowing the iPhone viewport. */
+#formFields .pd-panel {
+  width: 100%;
+  min-width: 0;
+  padding: 14px;
+  margin: 5px 0 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: 0 10px 28px #102a3a14;
+}
+#formFields .pd-panel[hidden] { display: none !important; }
+.pd-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  background: var(--accent2);
+  border-radius: 10px;
+  color: var(--accent);
+}
+.pd-heading-icon { font-size: 14px; }
+.pd-month { font-weight: 800; flex: 1; font-size: 14px; }
+.pd-month-label { font-size: 10px; font-weight: 700; opacity: .85; }
+
+.pd-weekdays, .pd-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+.pd-weekdays { margin: 12px 0 5px; text-align: center; }
+.pd-weekdays span { font-size: 11px; color: var(--muted); font-weight: 700; padding: 5px 0; }
+#formFields .pd-day {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  touch-action: manipulation;
+}
+#formFields .pd-day:hover { background: var(--accent2); color: var(--accent); }
+#formFields .pd-day.is-today:not(.is-selected) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+#formFields .pd-day.is-selected,
+#formFields .pd-day.is-selected:hover {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+body.dark #formFields .pd-day.is-selected,
+html.dark #formFields .pd-day.is-selected { color: #102b28; }
+.pd-hint { color: var(--muted); font-size: 11px; line-height: 1.4; margin: 10px 4px 0; }
+@media (max-width: 700px) {
+  #formFields .pd-trigger { min-height: 46px; font-size: 16px; }
+  #formFields .pd-panel { padding: 11px; }
+  #formFields .pd-day { min-height: 41px; font-size: 14px; }
+  .pd-month-label { display: none; }
+}
+``````
+
+### `entry-date-picker.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/entry-date-picker.js)
+
+``````javascript
+"use strict";
+
+/*
+  Penvoria entry-date calendar.
+  Progressive enhancement: without this script, the native
+  date input in app.js still works. The selected budget month
+  remains the only selectable month.
+*/
+(() => {
+  const pad = (number) => String(number).padStart(2, "0");
+  const validMonth = (value) => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+  const formatDay = (monthKey, day) => monthKey + "-" + pad(day);
+
+  function dateInMonth(value, monthKey, maxDay) {
+    if (!new RegExp("^" + monthKey + "-\\d{2}$").test(value)) return false;
+    const day = Number(value.slice(-2));
+    return Number.isInteger(day) && day >= 1 && day <= maxDay;
+  }
+
+  function displayDate(value) {
+    const pieces = value.split("-").map(Number);
+    const date = new Date(pieces[0], pieces[1] - 1, pieces[2], 12);
+    return new Intl.DateTimeFormat("en-GB", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      year: "numeric"
+    }).format(date);
+  }
+
+  function mount(root) {
+    if (!root) return;
+
+    const input = root.querySelector('input[type="date"][name="date"]');
+    if (!input || input.dataset.penvoriaPicker) return;
+
+    const monthKey = String(input.min || "").slice(0, 7);
+    if (!validMonth(monthKey) || String(input.max || "").slice(0, 7) !== monthKey) {
+      // Preserve the native picker when range constraints differ.
+      return;
+    }
+
+    const year = Number(monthKey.slice(0, 4));
+    const monthNumber = Number(monthKey.slice(5, 7));
+    const lastDay = new Date(year, monthNumber, 0).getDate();
+    const selected = dateInMonth(input.value, monthKey, lastDay) ? input.value : "";
+    const monthTitle = new Intl.DateTimeFormat("en-GB", {
+      month: "long",
+      year: "numeric"
+    }).format(new Date(year, monthNumber - 1, 1, 12));
+
+    input.dataset.penvoriaPicker = "true";
+    input.type = "hidden";
+    input.hidden = true;
+    input.required = false;
+
+    const label = root.querySelector('label[for="f_date"]');
+    if (label) label.htmlFor = "pd-trigger";
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.id = "pd-trigger";
+    trigger.className = "pd-trigger";
+    trigger.setAttribute("aria-haspopup", "true");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.setAttribute("aria-controls", "pd-calendar");
+    trigger.innerHTML =
+      '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" ' +
+      'stroke="currentColor" stroke-width="1.7" stroke-linecap="round" ' +
+      'stroke-linejoin="round" aria-hidden="true">' +
+      '<rect x="3" y="5" width="18" height="16" rx="2"/>' +
+      '<path d="M7 3v4M17 3v4M3 10h18"/></svg>' +
+      '<span class="pd-date-text"></span>' +
+      '<svg class="pd-chevron" width="16" height="16" viewBox="0 0 24 24" ' +
+      'fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
+      '<path d="m6 9 6 6 6-6"/></svg>';
+
+    const panel = document.createElement("div");
+    panel.id = "pd-calendar";
+    panel.className = "pd-panel";
+    panel.hidden = true;
+    panel.setAttribute("role", "group");
+    panel.setAttribute("aria-label", "Choose a date in " + monthTitle);
+
+    const field = input.closest(".field");
+    if (!field) return;
+    input.insertAdjacentElement("afterend", trigger);
+    trigger.insertAdjacentElement("afterend", panel);
+
+    function updateTrigger() {
+      const text = trigger.querySelector(".pd-date-text");
+      text.textContent = input.value ? displayDate(input.value) : "Choose a date";
+      trigger.setAttribute("aria-label", "Date: " + text.textContent + ". Choose date");
+    }
+
+    function buildCalendar() {
+      const firstWeekday = (new Date(year, monthNumber - 1, 1, 12).getDay() + 6) % 7;
+      const selectedDay = dateInMonth(input.value, monthKey, lastDay)
+        ? Number(input.value.slice(-2))
+        : 0;
+      const currentLocal = new Date();
+      const isCurrentMonth =
+        currentLocal.getFullYear() === year &&
+        currentLocal.getMonth() + 1 === monthNumber;
+
+      let dates = "";
+      for (let i = 0; i < firstWeekday; i++) {
+        dates += '<span class="pd-empty" aria-hidden="true"></span>';
+      }
+
+      for (let day = 1; day <= lastDay; day++) {
+        const value = formatDay(monthKey, day);
+        const isSelected = day === selectedDay;
+        const isToday = isCurrentMonth && day === currentLocal.getDate();
+        const fullDate = new Intl.DateTimeFormat("en-GB", {
+          weekday: "long", day: "numeric", month: "long", year: "numeric"
+        }).format(new Date(year, monthNumber - 1, day, 12));
+
+        dates += '<button type="button" class="pd-day' +
+          (isSelected ? " is-selected" : "") +
+          (isToday ? " is-today" : "") +
+          '" data-pd-day="' + day + '" data-pd-value="' + value + '"' +
+          ' aria-label="Select ' + fullDate + '"' +
+          ' aria-pressed="' + String(isSelected) + '"' +
+          (isToday ? ' aria-current="date"' : "") +
+          ' tabindex="' + (day === (selectedDay || 1) ? "0" : "-1") + '">' +
+          day + "</button>";
+      }
+
+      panel.innerHTML =
+        '<div class="pd-heading">' +
+        '<span class="pd-heading-icon" aria-hidden="true">◈</span>' +
+        '<span class="pd-month">' + monthTitle + '</span>' +
+        '<span class="pd-month-label">Budget month</span></div>' +
+        '<div class="pd-weekdays" aria-hidden="true">' +
+        ["M", "T", "W", "T", "F", "S", "S"].map((day) => "<span>" + day + "</span>").join("") +
+        '</div><div class="pd-days">' + dates + '</div>' +
+        '<p class="pd-hint">To choose another month, change the month at the top of the page.</p>';
+    }
+
+    function closeCalendar(restoreFocus) {
+      if (panel.hidden) return;
+      panel.hidden = true;
+      trigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus) trigger.focus({ preventScroll: true });
+    }
+
+    function openCalendar() {
+      buildCalendar();
+      panel.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+
+      // Scroll only inside the entry modal; do not move the iOS dashboard.
+      requestAnimationFrame(() => {
+        if (panel.hidden) return;
+        const modal = panel.closest(".modal");
+        if (modal) {
+          const panelBottom = panel.getBoundingClientRect().bottom;
+          const modalBottom = modal.getBoundingClientRect().bottom - 72;
+          if (panelBottom > modalBottom) {
+            modal.scrollTop += panelBottom - modalBottom + 12;
+          }
+        }
+      });
+    }
+
+    trigger.addEventListener("click", () => {
+      if (panel.hidden) openCalendar();
+      else closeCalendar(false);
+    });
+
+    panel.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-pd-day]");
+      if (!button || !panel.contains(button)) return;
+      const value = button.dataset.pdValue;
+      if (!dateInMonth(value, monthKey, lastDay)) return;
+
+      input.value = value;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      updateTrigger();
+      closeCalendar(true);
+    });
+
+    // Arrow keys navigate the grid without changing the actual date.
+    panel.addEventListener("keydown", (event) => {
+      const button = event.target.closest("button[data-pd-day]");
+      if (!button) return;
+      const current = Number(button.dataset.pdDay);
+      const steps = {
+        ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7
+      };
+      let next = current;
+      if (Object.hasOwn(steps, event.key)) next += steps[event.key];
+      else if (event.key === "Home") next -= (firstDayColumn(current));
+      else if (event.key === "End") next += (6 - firstDayColumn(current));
+      else return;
+      event.preventDefault();
+
+      next = Math.max(1, Math.min(lastDay, next));
+      panel.querySelectorAll("button[data-pd-day]").forEach((dayButton) => {
+        dayButton.tabIndex = Number(dayButton.dataset.pdDay) === next ? 0 : -1;
+      });
+      panel.querySelector('button[data-pd-day="' + next + '"]')?.focus();
+    });
+
+    function firstDayColumn(day) {
+      return (new Date(year, monthNumber - 1, day, 12).getDay() + 6) % 7;
+    }
+
+    const outsideClick = (event) => {
+      if (panel.hidden || !field.isConnected) return;
+      if (!field.contains(event.target)) closeCalendar(false);
+    };
+
+    const escapeCalendar = (event) => {
+      if (event.key !== "Escape" || panel.hidden) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeCalendar(true);
+    };
+
+    // Closing the parent entry modal or replacing its fields
+    // disposes document listeners to avoid accumulating handlers.
+    const observer = new MutationObserver(() => {
+      if (!field.isConnected) {
+        document.removeEventListener("pointerdown", outsideClick);
+        document.removeEventListener("keydown", escapeCalendar, true);
+        observer.disconnect();
+      }
+    });
+    observer.observe(root, { childList: true });
+    document.addEventListener("pointerdown", outsideClick);
+    document.addEventListener("keydown", escapeCalendar, true);
+
+    updateTrigger();
+  }
+
+  window.PenvoriaDatePicker = { mount };
+})();
+``````
+
+### `export.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/export.js)
+
+``````javascript
+"use strict";
+
+/* ==========================================
+   PENVORIA - CSV / PDF / JSON EXPORT
+   ========================================== */
+
+(() => {
+  const formatSelect = document.getElementById("exportFormat");
+  const exportButton = document.getElementById("exportReportBtn");
+
+  if (!formatSelect || !exportButton) return;
+
+  const monthlyTypes = [
+    ["income", "Income"],
+    ["needs", "Needs budget"],
+    ["expenses", "Expense"],
+    ["savings", "Savings"],
+  ];
+
+  // Format MVR amounts for exported files.
+  const amount = (value) => {
+    if (value === "" || value === null || value === undefined) {
+      return "";
+    }
+
+    const number = Number(value);
+
+    return Number.isFinite(number) ? number.toFixed(2) : "";
+  };
+
+  // Export all recorded months in chronological order.
+  const monthsInOrder = () =>
+    Object.entries(state.months || {})
+      .filter(([key]) => /^\d{4}-(0[1-9]|1[0-2])$/.test(key))
+      .sort(([a], [b]) => a.localeCompare(b));
+
+  // Convert Penvoria's records into report rows.
+  function getTransactions() {
+    const result = [];
+
+    for (const [monthKey, record] of monthsInOrder()) {
+      for (const [type, label] of monthlyTypes) {
+        const items = Array.isArray(record?.[type]) ? record[type] : [];
+
+        for (const item of items) {
+          const category =
+            type === "needs" || type === "expenses"
+              ? categoryName(item, type)
+              : "";
+
+          result.push({
+            month: monthKey,
+            type: label,
+
+            description: String(item.title || category || ""),
+
+            category,
+            date: String(item.date || ""),
+
+            planned:
+              type === "income" || type === "needs" || type === "savings"
+                ? amount(item.amount)
+                : "",
+
+            received:
+              type === "income" ? amount(item.received ?? item.amount) : "",
+
+            spent: type === "expenses" ? amount(item.amount) : "",
+
+            transferred:
+              type === "savings" ? amount(item.transferred ?? 0) : "",
+          });
+        }
+      }
+    }
+
+    return result;
+  }
+
+  /* ==========================================
+     CSV EXPORT
+     ========================================== */
+
+  function csvCell(value) {
+    let text = String(value ?? "");
+
+    // Prevent spreadsheet applications from
+    // interpreting descriptions as formulas.
+    if (/^\s*[=+\-@\t\r]/.test(text)) {
+      text = "'" + text;
+    }
+
+    return `"${text.replace(/"/g, '""')}"`;
+  }
+
+  function createCSV(rows) {
+    const headers = [
+      "Month",
+      "Type",
+      "Description",
+      "Category",
+      "Date",
+      "Planned (MVR)",
+      "Received (MVR)",
+      "Spent (MVR)",
+      "Transferred (MVR)",
+    ];
+
+    const table = [
+      headers,
+
+      ...rows.map((row) => [
+        row.month,
+        row.type,
+        row.description,
+        row.category,
+        row.date,
+        row.planned,
+        row.received,
+        row.spent,
+        row.transferred,
+      ]),
+    ];
+
+    // UTF-8 BOM improves compatibility with Excel.
+    return (
+      "\uFEFF" + table.map((row) => row.map(csvCell).join(",")).join("\r\n")
+    );
+  }
+
+  /* ==========================================
+     PDF EXPORT
+     ========================================== */
+
+  function createPDF(rows) {
+    const jsPDF = window.jspdf?.jsPDF;
+
+    if (!jsPDF) {
+      throw new Error(
+        "PDF library did not load. " + "Check your connection and refresh.",
+      );
+    }
+
+    const pdf = new jsPDF({
+      orientation: "landscape",
+      unit: "mm",
+      format: "a4",
+    });
+
+    if (typeof pdf.autoTable !== "function") {
+      throw new Error(
+        "PDF table library did not load. " +
+          "Check your connection and refresh.",
+      );
+    }
+
+    const pageHeight = pdf.internal.pageSize.getHeight();
+
+    const pageWidth = pdf.internal.pageSize.getWidth();
+
+    let y = 18;
+
+    // Report title.
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(18);
+
+    pdf.text("Penvoria - Financial Report", 12, y);
+
+    y += 8;
+
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(9);
+
+    pdf.text(
+      `Generated: ${new Date().toLocaleDateString("en-GB")} | Currency: MVR`,
+      12,
+      y,
+    );
+
+    y += 12;
+
+    // Create a section for each month.
+    for (const [monthKey, record] of monthsInOrder()) {
+      const monthRows = rows.filter((row) => row.month === monthKey);
+
+      if (y > pageHeight - 56) {
+        pdf.addPage();
+        y = 18;
+      }
+
+      const normalized = {
+        income: Array.isArray(record?.income) ? record.income : [],
+
+        needs: Array.isArray(record?.needs) ? record.needs : [],
+
+        expenses: Array.isArray(record?.expenses) ? record.expenses : [],
+
+        savings: Array.isArray(record?.savings) ? record.savings : [],
+      };
+
+      const figures = totals(normalized);
+
+      // Month heading.
+      pdf.setFont("helvetica", "bold");
+      pdf.setFontSize(13);
+
+      pdf.text(monthLabel(monthKey), 12, y);
+
+      y += 7;
+
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(9);
+
+      // Summary: income and expenses.
+      pdf.text(
+        `Income planned: ${amount(figures.income)}   ` +
+          `Received: ${amount(figures.incomeReceived)}   ` +
+          `Expenses: ${amount(figures.expenses)}`,
+        12,
+        y,
+      );
+
+      y += 5;
+
+      // Summary: needs and savings.
+      pdf.text(
+        `Needs planned: ${amount(figures.needBudget)}   ` +
+          `Savings planned: ${amount(figures.savings)}   ` +
+          `Transferred: ${amount(figures.savingsTransferred)}`,
+        12,
+        y,
+      );
+
+      y += 5;
+
+      pdf.text(
+        `Monthly cash remainder: ${amount(figures.cashRemainder)} MVR`,
+        12,
+        y,
+      );
+
+      y += 5;
+
+      if (!monthRows.length) {
+        pdf.text("No transactions recorded.", 12, y + 3);
+
+        y += 13;
+        continue;
+      }
+
+      // A multipage transaction table.
+      pdf.autoTable({
+        startY: y,
+
+        margin: {
+          left: 12,
+          right: 12,
+          top: 18,
+          bottom: 17,
+        },
+
+        head: [
+          [
+            "Date",
+            "Type",
+            "Description",
+            "Category",
+            "Planned",
+            "Received",
+            "Spent",
+            "Transferred",
+          ],
+        ],
+
+        body: monthRows.map((row) => [
+          row.date,
+          row.type,
+          row.description,
+          row.category,
+          row.planned,
+          row.received,
+          row.spent,
+          row.transferred,
+        ]),
+
+        theme: "striped",
+
+        styles: {
+          fontSize: 8,
+          cellPadding: 2,
+          overflow: "linebreak",
+        },
+
+        headStyles: {
+          fillColor: [17, 121, 111],
+          textColor: 255,
+        },
+
+        columnStyles: {
+          0: { cellWidth: 23 },
+          1: { cellWidth: 26 },
+          4: { halign: "right" },
+          5: { halign: "right" },
+          6: { halign: "right" },
+          7: { halign: "right" },
+        },
+      });
+
+      y = (pdf.lastAutoTable?.finalY || y) + 12;
+    }
+
+    // Add page numbers.
+    const pageCount = pdf.getNumberOfPages();
+
+    for (let page = 1; page <= pageCount; page++) {
+      pdf.setPage(page);
+
+      pdf.setFontSize(8);
+      pdf.setTextColor(110);
+
+      pdf.text(
+        `Penvoria | Page ${page} of ${pageCount}`,
+        pageWidth - 12,
+        pageHeight - 8,
+        {
+          align: "right",
+        },
+      );
+    }
+
+    return pdf.output("blob");
+  }
+
+  /* ==========================================
+     DOWNLOAD / iPHONE SHARE
+     ========================================== */
+
+  /* ==========================================
+   DOWNLOAD / iPHONE SHARE
+   ========================================== */
+
+  async function deliver(blob, filename) {
+    // Detect iPhone or iPad.
+    const isIOS =
+      /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+    // Only use the Share menu on iPhone/iPad.
+    // Windows and desktop browsers download normally.
+    if (
+      isIOS &&
+      typeof File !== "undefined" &&
+      typeof navigator.canShare === "function" &&
+      typeof navigator.share === "function"
+    ) {
+      const file = new File([blob], filename, { type: blob.type });
+
+      if (navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: "Penvoria Export",
+          });
+
+          return;
+        } catch (error) {
+          if (error.name === "AbortError") {
+            return;
+          }
+
+          console.warn("Share failed. Using download instead.", error);
+        }
+      }
+    }
+
+    // Normal browser download.
+    const url = URL.createObjectURL(blob);
+
+    const link = document.createElement("a");
+
+    link.href = url;
+    link.download = filename;
+
+    document.body.appendChild(link);
+
+    link.click();
+
+    link.remove();
+
+    // Release temporary file URL.
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 5000);
+  }
+
+  /* ==========================================
+     EXPORT BUTTON HANDLER
+     ========================================== */
+
+  exportButton.addEventListener("click", async () => {
+    if (!window.penvoriaCloud?.ready || !window.penvoriaCloud?.user) {
+      alert("Please sign in and wait for " + "cloud data to load.");
+
+      return;
+    }
+
+    const months = monthsInOrder();
+
+    if (!months.length) {
+      alert("There are no months to export.");
+
+      return;
+    }
+
+    const format = formatSelect.value;
+
+    const stamp = new Date().toISOString().slice(0, 10);
+
+    exportButton.disabled = true;
+
+    const oldLabel = exportButton.textContent;
+
+    exportButton.textContent = "Preparing...";
+
+    try {
+      if (format === "json") {
+        // Preserve the full JSON recovery backup.
+        const backup = {
+          application: "Penvoria",
+          format_version: 1,
+          exported_at: new Date().toISOString(),
+          month_count: months.length,
+          months: state.months,
+        };
+
+        const blob = new Blob([JSON.stringify(backup, null, 2)], {
+          type: "application/json",
+        });
+
+        await deliver(blob, `penvoria-backup-${stamp}.json`);
+      } else {
+        const rows = getTransactions();
+
+        if (!rows.length) {
+          alert("There are no transactions " + "to include in a report.");
+
+          return;
+        }
+
+        if (format === "csv") {
+          const blob = new Blob([createCSV(rows)], {
+            type: "text/csv;charset=utf-8",
+          });
+
+          await deliver(blob, `penvoria-transactions-${stamp}.csv`);
+        } else if (format === "pdf") {
+          const blob = createPDF(rows);
+
+          await deliver(blob, `penvoria-report-${stamp}.pdf`);
+        } else {
+          throw new Error("Choose a supported export format.");
+        }
+      }
+    } catch (error) {
+      console.error("Penvoria export failed:", error);
+
+      alert(`Export failed: ${error.message}`);
+    } finally {
+      exportButton.disabled = false;
+      exportButton.textContent = oldLabel;
+    }
+  });
+})();
+``````
+
+### `favicon.svg`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/favicon.svg)
+
+``````xml
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+
+  <rect width="64" height="64" rx="15" fill="#127b70"></rect>
+
+  <path d="M32 10 L51 32 L32 54 L13 32 Z" fill="none" stroke="#ffffff" stroke-width="5" stroke-linejoin="round"></path>
+
+  <path d="M32 20 L42 32 L32 44 L22 32 Z" fill="#ffffff"></path>
+
+</svg>
+``````
+
+### `features.css`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/features.css)
+
+``````css
+/* ==========================================
+   PENVORIA - CATEGORY BUDGET WARNINGS
+   Improvement 4
+   ========================================== */
+
+.penvoria-alert-summary {
+  border-left: 4px solid #d99a32;
+}
+
+.penvoria-alert-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.penvoria-alert-heading h2 {
+  margin: 0 0 4px;
+}
+
+.penvoria-alert-heading .panel-sub {
+  margin: 0;
+}
+
+.penvoria-alert-symbol {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  flex-shrink: 0;
+
+  width: 36px;
+  height: 36px;
+
+  border-radius: 50%;
+
+  background: rgba(217, 154, 50, 0.12);
+  color: #b77b1f;
+
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.penvoria-alert-summary .hint {
+  margin-top: 12px;
+}
+
+.penvoria-budget-alert-list {
+  display: grid;
+  gap: 12px;
+}
+
+.penvoria-budget-alert {
+  padding: 16px;
+
+  border: 1px solid var(--border);
+  border-left: 4px solid #d99a32;
+  border-radius: 11px;
+
+  background: var(--panel);
+}
+
+.penvoria-budget-alert.is-critical {
+  border-left-color: #d46262;
+}
+
+.penvoria-budget-alert-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+
+  margin-bottom: 12px;
+}
+
+.penvoria-budget-alert-top strong {
+  font-size: 14px;
+}
+
+.penvoria-budget-alert-status {
+  padding: 5px 9px;
+
+  border-radius: 20px;
+
+  background: rgba(217, 154, 50, 0.12);
+  color: #b77b1f;
+
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.is-critical .penvoria-budget-alert-status {
+  background: rgba(212, 98, 98, 0.12);
+  color: #d46262;
+}
+
+.penvoria-budget-alert-details {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+
+  margin-bottom: 9px;
+
+  font-size: 12px;
+}
+
+.penvoria-budget-alert-details span {
+  color: var(--muted);
+}
+
+.penvoria-budget-alert-progress {
+  height: 9px;
+
+  border-radius: 20px;
+  overflow: hidden;
+
+  background: var(--border);
+}
+
+.penvoria-budget-alert-progress div {
+  height: 100%;
+  border-radius: 20px;
+  background: #d99a32;
+}
+
+.is-critical .penvoria-budget-alert-progress div {
+  background: #d46262;
+}
+
+.penvoria-budget-alert-message {
+  margin: 9px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ==========================================
+   PENVORIA - MONTHLY FINANCIAL ANALYTICS
+   Improvement 5
+   ========================================== */
+
+/* Analytics summary cards */
+
+.pa-insights-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+}
+
+.pa-insight {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  min-width: 0;
+  padding: 16px;
+
+  border: 1px solid var(--border);
+  border-radius: 12px;
+
+  background: var(--bg);
+}
+
+.pa-insight span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pa-insight strong {
+  font-size: 20px;
+  font-weight: 800;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.pa-note {
+  margin: 13px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.pa-empty {
+  padding: 20px;
+  color: var(--muted);
+  text-align: center;
+  font-size: 13px;
+}
+
+/* Chart legend */
+
+.pa-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+
+  margin: 16px 0;
+}
+
+.pa-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pa-key {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+}
+
+.pa-key-income,
+.pa-bar-income {
+  background: #148b7e;
+}
+
+.pa-key-expenses,
+.pa-bar-expenses {
+  background: #d46262;
+}
+
+.pa-key-savings,
+.pa-bar-savings {
+  background: #667cdb;
+}
+
+/* Monthly bar chart */
+
+.pa-chart-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pa-chart {
+  display: grid;
+
+  grid-template-columns: repeat(var(--pa-month-count, 6), minmax(0, 1fr));
+
+  gap: 12px;
+  padding: 5px 2px 10px;
+}
+
+.pa-month-column {
+  width: 100%;
+  min-width: 0;
+  max-width: 90px;
+
+  margin: 0 auto;
+}
+
+.pa-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+
+  width: 100%;
+  height: 170px;
+
+  padding: 0 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pa-bar {
+  flex: 1;
+  min-width: 0;
+
+  border-radius: 5px 5px 0 0;
+  transition: height 0.2s ease;
+}
+
+.pa-month-name {
+  display: block;
+  margin-top: 9px;
+
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* Category spending breakdown */
+
+.pa-category-list {
+  display: grid;
+  gap: 17px;
+}
+
+.pa-category-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+
+  margin-bottom: 8px;
+}
+
+.pa-category-header span {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.pa-category-header strong {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pa-category-track {
+  height: 9px;
+  width: 100%;
+
+  border-radius: 99px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.pa-category-track > div {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+}
+
+/* ==========================================
+   PENVORIA - EXPENSE SEARCH & FILTERS
+   Improvement 6
+   ========================================== */
+
+#pef-controls {
+  margin: 18px 0;
+  padding: 17px;
+
+  border: 1px solid var(--border);
+  border-radius: 12px;
+
+  background: var(--bg);
+}
+
+/* Desktop filter layout */
+.pef-grid {
+  display: grid;
+
+  grid-template-columns:
+    minmax(180px, 1.5fr)
+    minmax(140px, 1fr)
+    minmax(130px, 1fr)
+    minmax(130px, 1fr);
+
+  gap: 12px;
+  align-items: end;
+}
+
+.pef-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+
+  min-width: 0;
+}
+
+.pef-field span {
+  color: var(--muted);
+
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.pef-field input,
+.pef-field select {
+  display: block;
+
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 44px;
+
+  padding: 10px 12px;
+
+  border: 1px solid var(--border);
+  border-radius: 10px;
+
+  background: var(--panel);
+  color: var(--text);
+
+  font-size: 14px;
+  line-height: 1.4;
+
+  box-sizing: border-box;
+}
+
+.pef-field input:focus,
+.pef-field select:focus {
+  border-color: var(--accent);
+}
+
+.pef-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+
+  gap: 10px;
+  margin-top: 14px;
+}
+
+#pef-summary {
+  color: var(--muted);
+
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#pef-clear {
+  min-height: 38px;
+  padding: 8px 13px;
+
+  font-size: 12px;
+  font-weight: 700;
+}
+
+#pef-results {
+  min-width: 0;
+}
+
+/* Tablet layout */
+@media (max-width: 1100px) {
+  .pef-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* iPhone layout */
+@media (max-width: 700px) {
+  #pef-controls {
+    padding: 13px;
+    margin: 14px 0;
+  }
+
+  .pef-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    gap: 12px;
+  }
+
+  .pef-search,
+  .pef-category {
+    grid-column: 1 / -1;
+  }
+
+  .pef-field input,
+  .pef-field select {
+    min-height: 46px;
+
+    /* Prevent automatic iPhone input zoom */
+    font-size: 16px !important;
+  }
+
+  .pef-footer {
+    align-items: flex-start;
+  }
+
+  #pef-summary {
+    width: 100%;
+    line-height: 1.6;
+  }
+
+  #pef-clear {
+    width: 100%;
+    min-height: 42px;
+  }
+}
+
+/* ==========================================
+   PENVORIA - QUICK EXPENSE ENTRY
+   Improvement 7
+   ========================================== */
+
+/* Keep the desktop interface unchanged */
+.pqe-panel {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  .pqe-panel {
+    display: block;
+    padding: 18px;
+    margin-bottom: 20px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--panel);
+  }
+
+  .pqe-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 17px;
+  }
+
+  .pqe-heading h2 {
+    margin: 0 0 4px;
+    font-size: 18px;
+    font-weight: 750;
+  }
+
+  .pqe-heading .panel-sub {
+    margin: 0;
+  }
+
+  .pqe-bolt {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+
+    width: 36px;
+    height: 36px;
+
+    border-radius: 11px;
+    background: var(--accent2);
+    font-size: 19px;
+  }
+
+  .pqe-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .pqe-field {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .pqe-field[hidden] {
+    display: none !important;
+  }
+
+  .pqe-field span {
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--text);
+  }
+
+  .pqe-field input,
+  .pqe-field select {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 48px;
+
+    padding: 11px 13px;
+
+    /* Prevent iPhone focus zoom */
+    font-size: 16px !important;
+    line-height: 1.4;
+
+    border: 1px solid var(--border);
+    border-radius: 11px;
+
+    background: var(--bg);
+    color: var(--text);
+    box-sizing: border-box;
+  }
+
+  .pqe-field input:focus,
+  .pqe-field select:focus {
+    border-color: var(--accent);
+  }
+
+  .pqe-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 19px;
+  }
+
+  .pqe-footer small {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .pqe-footer button {
+    width: 100%;
+    min-height: 48px;
+    font-size: 15px;
+  }
+
+  .pqe-message {
+    margin: 10px 0 0;
+    font-size: 12px;
+    color: var(--accent);
+  }
+
+  .pqe-message:empty {
+    display: none;
+  }
+
+  .pqe-message.pqe-error {
+    color: var(--danger);
+  }
+}
+
+/* ==========================================
+   PENVORIA - EXPORT FORMAT SELECTOR
+   ========================================== */
+
+.export-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.export-format {
+  min-width: 0;
+  max-width: 220px;
+  min-height: 38px;
+
+  padding: 8px 11px;
+
+  border: 1px solid var(--border);
+  border-radius: 9px;
+
+  background: var(--panel);
+  color: var(--text);
+
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.export-controls .backup-btn {
+  min-height: 38px;
+  padding: 8px 14px;
+}
+
+/* ==========================================
+   PENVORIA v1.1 - REPORT RANGE CONTROLS
+   ========================================== */
+
+.export-controls {
+  flex-wrap: wrap;
+}
+
+.report-range-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.report-range-controls select,
+.report-range-controls input {
+  max-width: 100%;
+  min-height: 38px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.report-month-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.report-range-controls[hidden],
+.report-month-label[hidden],
+#rangeExportBtn[hidden],
+#exportReportBtn[hidden] {
+  display: none !important;
+}
+
+@media (max-width: 700px) {
+  .report-range-controls {
+    width: 100%;
+  }
+
+  .report-scope-label,
+  .report-scope-label select {
+    width: 100%;
+  }
+
+  .report-range-controls select,
+  .report-range-controls input {
+    font-size: 16px;
+  }
+
+  .report-month-label {
+    flex: 1 1 130px;
+  }
+
+  .report-month-label input {
+    min-width: 0;
+    flex: 1;
+  }
+
+  #rangeExportBtn {
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 700px) {
+  #cloudStatus {
+    flex: 1 0 100%;
+  }
+
+  .export-controls {
+    width: 100%;
+  }
+
+  .export-format {
+    flex: 1;
+    max-width: none;
+    font-size: 16px;
+  }
+
+  .export-controls .backup-btn {
+    flex-shrink: 0;
+    min-height: 42px;
+  }
+}
+
+/* iPhone layout */
+
+@media (max-width: 700px) {
+  .pa-insights-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .pa-insight {
+    padding: 12px;
+  }
+
+  .pa-insight strong {
+    font-size: 16px;
+  }
+
+  .pa-insight:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .pa-chart-scroll {
+    overscroll-behavior-x: contain;
+  }
+
+  .pa-bars {
+    height: 145px;
+  }
+
+  .pa-category-header strong {
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 700px) {
+  .penvoria-budget-alert {
+    padding: 13px;
+  }
+
+  .penvoria-budget-alert-details {
+    flex-direction: column;
+    gap: 4px;
+  }
+}
+
+@media (max-width: 700px) {
+  .backup-btn {
+    padding: 8px 11px;
+    font-size: 11px;
+  }
+
+  .cloud-status {
+    min-width: 0;
+    font-size: 11px;
+  }
+}
+
+/* ==========================================
+   PENVORIA - CLOUD REFRESH ICON
+   ========================================== */
+
+/* Replace Refresh text with icon */
+#cloudRefreshBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  flex-shrink: 0;
+
+  width: 44px;
+  height: 44px;
+  padding: 0;
+
+  border: 1px solid var(--border);
+  border-radius: 11px;
+
+  background: var(--panel);
+  color: var(--accent);
+
+  font-size: 0 !important;
+  cursor: pointer;
+
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Circular refresh symbol */
+#cloudRefreshBtn::before {
+  content: "↻";
+
+  display: block;
+  font-family: system-ui, sans-serif;
+  font-size: 27px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+/* Loading animation */
+#cloudRefreshBtn:disabled::before {
+  animation: penvoria-refresh-spin 0.8s linear infinite;
+}
+
+@keyframes penvoria-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Mobile cloud status alignment */
+@media (max-width: 700px) {
+  body .cloud-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 44px;
+    align-items: center;
+    gap: 10px;
+  }
+
+  #cloudStatus {
+    grid-column: 1;
+    grid-row: 1;
+
+    min-width: 0;
+    flex: none;
+    overflow-wrap: anywhere;
+  }
+
+  #cloudRefreshBtn {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  /* Keep export controls below */
+  .cloud-toolbar > .export-controls {
+    grid-column: 1 / -1;
+    grid-row: 2;
+
+    width: 100%;
+  }
+}
+``````
+
+### `features.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/features.js)
+
+``````javascript
+"use strict";
+
+/* ==========================================
+   PENVORIA - FEATURE MODULE (v1.0)
+   Category alerts, analytics, filters, quick expense
+   Loads after app.js and before cloud.js.
+   ========================================== */
+
+(function installPenvoriaFeatures() {
+  if (window.__penvoriaFeaturesV1Installed) return;
+
+  const app = document.getElementById("app");
+  if (!app) {
+    console.error("Penvoria features could not find #app.");
+    return;
+  }
+
+  window.__penvoriaFeaturesV1Installed = true;
+
+  const coreRender = render;
+  const filters = { search: "", category: "", from: "", to: "" };
+  let selectedFilterMonth = month;
+
+  /* ------------------------------------------
+     1. CATEGORY BUDGET WARNINGS
+     ------------------------------------------ */
+
+  function budgetWarnings(values) {
+    return (values.categoryBudgets || [])
+      .filter(
+        (item) =>
+          Number.isFinite(Number(item.planned)) && Number(item.planned) > 0,
+      )
+      .map((item) => ({
+        ...item,
+        usage: Number(item.spent) / Number(item.planned),
+      }))
+      .filter((item) => Number.isFinite(item.usage) && item.usage >= 0.8)
+      .sort((a, b) => b.usage - a.usage);
+  }
+
+  function warningMessage(item) {
+    if (item.usage > 1) {
+      return "Over budget by " + money(item.spent - item.planned);
+    }
+
+    if (item.usage >= 1) {
+      return "Monthly allocation fully used";
+    }
+
+    return money(item.planned - item.spent) + " remaining";
+  }
+
+  function overviewWarnings(values) {
+    const warnings = budgetWarnings(values);
+    if (!warnings.length) return "";
+
+    const critical = warnings.filter((item) => item.usage >= 1).length;
+
+    const approaching = warnings.length - critical;
+
+    const message = [
+      critical ? `${critical} reached or exceeded their budgets` : "",
+      approaching ? `${approaching} approaching their limits` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
+    return `
+      <section class="panel penvoria-alert-summary">
+        <div class="penvoria-alert-heading">
+          <span
+            class="penvoria-alert-symbol"
+            aria-hidden="true"
+          >!</span>
+
+          <div>
+            <h2>Category budget alerts</h2>
+            <p class="panel-sub">${message}</p>
+          </div>
+        </div>
+
+        <p class="hint">
+          Open Spending to review your category
+          allocations and remaining balances.
+        </p>
+      </section>
+    `;
+  }
+
+  function spendingWarnings(values) {
+    const warnings = budgetWarnings(values);
+    if (!warnings.length) return "";
+
+    const cards = warnings
+      .map((item) => {
+        const critical = item.usage >= 1;
+
+        const label =
+          item.usage > 1
+            ? "Over budget"
+            : critical
+              ? "Limit reached"
+              : "Approaching limit";
+
+        const percentage = (item.usage * 100).toFixed(1);
+        const width = Math.min(100, item.usage * 100).toFixed(2);
+
+        return `
+          <div class="penvoria-budget-alert ${
+            critical ? "is-critical" : "is-warning"
+          }">
+
+            <div class="penvoria-budget-alert-top">
+              <strong>
+                ${escapeHtml(item.category)}
+              </strong>
+
+              <span class="penvoria-budget-alert-status">
+                ${label}
+              </span>
+            </div>
+
+            <div class="penvoria-budget-alert-details">
+              <span>
+                ${money(item.spent)}
+                of
+                ${money(item.planned)}
+                spent
+              </span>
+
+              <strong>${percentage}% used</strong>
+            </div>
+
+            <div class="penvoria-budget-alert-progress">
+              <div style="width:${width}%"></div>
+            </div>
+
+            <p class="penvoria-budget-alert-message">
+              ${warningMessage(item)}
+            </p>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <section class="panel penvoria-alert-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Category budget warnings</h2>
+
+            <p class="panel-sub">
+              Categories using 80% or more of
+              their monthly allocations.
+            </p>
+          </div>
+        </div>
+
+        <div class="penvoria-budget-alert-list">
+          ${cards}
+        </div>
+      </section>
+    `;
+  }
+
+  /* ------------------------------------------
+     2. MONTHLY FINANCIAL ANALYTICS
+     ------------------------------------------ */
+
+  function activeMonthRecords() {
+    const types = ["income", "needs", "expenses", "savings"];
+
+    return Object.entries(state.months || {})
+      .filter(
+        ([key, record]) =>
+          /^\d{4}-(0[1-9]|1[0-2])$/.test(key) &&
+          record &&
+          types.some(
+            (type) => Array.isArray(record[type]) && record[type].length > 0,
+          ),
+      )
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, record]) => ({
+        key,
+
+        values: totals(
+          Object.fromEntries(
+            types.map((type) => [
+              type,
+              Array.isArray(record[type]) ? record[type] : [],
+            ]),
+          ),
+        ),
+      }));
+  }
+
+  function shortMonth(key) {
+    return new Date(`${key}-01T12:00:00`).toLocaleDateString("en-US", {
+      month: "short",
+      year: "2-digit",
+    });
+  }
+
+  function trendChart(rows) {
+    if (!rows.length) {
+      return `
+        <p class="pa-empty">
+          Add financial entries to see your monthly trends.
+        </p>
+      `;
+    }
+
+    const scale = Math.max(
+      1,
+      ...rows
+        .flatMap(({ values }) => [
+          values.incomeReceived,
+          values.expenses,
+          values.savingsTransferred,
+        ])
+        .filter(Number.isFinite),
+    );
+
+    const series = [
+      ["incomeReceived", "income", "Income received"],
+      ["expenses", "expenses", "Expenses"],
+      ["savingsTransferred", "savings", "Savings transferred"],
+    ];
+
+    const columns = rows
+      .map(({ key, values }) => {
+        const bars = series
+          .map(([field, style, label]) => {
+            const value = Math.max(0, Number(values[field]) || 0);
+
+            const height = Math.min(100, (value / scale) * 100);
+
+            const description = `${shortMonth(key)}: ${label}, ${money(value)}`;
+
+            return `
+              <div
+                class="pa-bar pa-bar-${style}"
+                style="height:${height.toFixed(3)}%"
+                role="img"
+                aria-label="${escapeHtml(description)}"
+                title="${escapeHtml(description)}"
+              ></div>
+            `;
+          })
+          .join("");
+
+        return `
+          <div class="pa-month-column">
+            <div class="pa-bars">${bars}</div>
+
+            <span class="pa-month-name">
+              ${escapeHtml(shortMonth(key))}
+            </span>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="pa-legend" aria-label="Chart legend">
+        <span>
+          <i class="pa-key pa-key-income"></i>
+          Income received
+        </span>
+
+        <span>
+          <i class="pa-key pa-key-expenses"></i>
+          Expenses
+        </span>
+
+        <span>
+          <i class="pa-key pa-key-savings"></i>
+          Savings transferred
+        </span>
+      </div>
+
+      <div
+        class="pa-chart-scroll"
+        role="region"
+        aria-label="Financial trends by month"
+        tabindex="0"
+      >
+        <div
+          class="pa-chart"
+          style="
+            --pa-month-count:${rows.length};
+            min-width:${Math.max(300, rows.length * 72)}px
+          "
+        >
+          ${columns}
+        </div>
+      </div>
+
+      <p class="pa-note">
+        Last ${rows.length}
+        month${rows.length === 1 ? "" : "s"} with recorded
+        activity. Bars use a common MVR scale,
+        up to ${money(scale)}.
+      </p>
+    `;
+  }
+
+  function categoryBreakdown(record) {
+    const totalsByCategory = new Map();
+
+    for (const expense of record.expenses || []) {
+      const value = Number(expense.amount);
+
+      if (!Number.isFinite(value) || value <= 0) {
+        continue;
+      }
+
+      const category = categoryName(expense, "expenses");
+
+      totalsByCategory.set(
+        category,
+        (totalsByCategory.get(category) || 0) + value,
+      );
+    }
+
+    const ranked = [...totalsByCategory.entries()].sort((a, b) => b[1] - a[1]);
+
+    if (!ranked.length) {
+      return `
+        <p class="pa-empty">
+          No expenses recorded for
+          ${escapeHtml(monthLabel(month))}.
+        </p>
+      `;
+    }
+
+    const grandTotal = ranked.reduce((sum, [, value]) => sum + value, 0);
+
+    const remaining = ranked
+      .slice(5)
+      .reduce((sum, [, value]) => sum + value, 0);
+
+    const visible =
+      remaining > 0
+        ? [...ranked.slice(0, 5), ["Other categories combined", remaining]]
+        : ranked.slice(0, 5);
+
+    return `
+      <div class="pa-category-list">
+        ${visible
+          .map(([category, value]) => {
+            const percent = Math.min(
+              100,
+              Math.max(0, (value / grandTotal) * 100),
+            );
+
+            return `
+              <div class="pa-category-row">
+                <div class="pa-category-header">
+                  <span>
+                    ${escapeHtml(category)}
+                  </span>
+
+                  <strong>
+                    ${money(value)}
+                    · ${percent.toFixed(1)}%
+                  </strong>
+                </div>
+
+                <div
+                  class="pa-category-track"
+                  role="img"
+                  aria-label="${escapeHtml(
+                    category,
+                  )}: ${percent.toFixed(1)}% of monthly expenses"
+                >
+                  <div
+                    style="width:${percent.toFixed(2)}%"
+                  ></div>
+                </div>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  function analyticsHTML() {
+    const currentRecord = data(month);
+    const current = totals(currentRecord);
+    const recent = activeMonthRecords().slice(-6);
+
+    const savingsRate =
+      current.incomeReceived > 0
+        ? (current.savingsTransferred / current.incomeReceived) * 100
+        : null;
+
+    return `
+      <section class="panel pa-insights-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Financial analytics</h2>
+
+            <p class="panel-sub">
+              Actual money received, spent,
+              and transferred for
+              ${escapeHtml(monthLabel(month))}.
+            </p>
+          </div>
+        </div>
+
+        <div class="pa-insights-grid">
+          <div class="pa-insight">
+            <span>Income received</span>
+            <strong>
+              ${money(current.incomeReceived)}
+            </strong>
+          </div>
+
+          <div class="pa-insight">
+            <span>Total expenses</span>
+            <strong>${money(current.expenses)}</strong>
+          </div>
+
+          <div class="pa-insight">
+            <span>Savings transferred</span>
+            <strong>
+              ${money(current.savingsTransferred)}
+            </strong>
+          </div>
+
+          <div class="pa-insight">
+            <span>Monthly cash remainder</span>
+
+            <strong class="${
+              current.cashRemainder < 0 ? "negative" : "positive"
+            }">
+              ${money(current.cashRemainder)}
+            </strong>
+          </div>
+
+          <div class="pa-insight">
+            <span>Actual savings rate</span>
+
+            <strong>
+              ${savingsRate === null ? "—" : `${savingsRate.toFixed(1)}%`}
+            </strong>
+          </div>
+        </div>
+
+        <p class="pa-note">
+          Cash remainder excludes balances carried
+          in from other months. Savings rate is
+          transferred savings divided by received income.
+        </p>
+      </section>
+
+      <section class="panel pa-insights-panel">
+        <h2>Monthly trends</h2>
+
+        <p class="panel-sub">
+          Compare up to six months of actual income,
+          expenses, and savings transfers.
+        </p>
+
+        ${trendChart(recent)}
+      </section>
+
+      <section class="panel pa-insights-panel">
+        <h2>Spending by category</h2>
+
+        <p class="panel-sub">
+          Expense breakdown for
+          ${escapeHtml(monthLabel(month))}.
+          Change the month at the top of the page
+          to view another.
+        </p>
+
+        ${categoryBreakdown(currentRecord)}
+      </section>
+    `;
+  }
+
+  /* ------------------------------------------
+     3. EXPENSE SEARCH / FILTERS
+     ------------------------------------------ */
+
+  function resetFilters() {
+    filters.search = "";
+    filters.category = "";
+    filters.from = "";
+    filters.to = "";
+  }
+
+  function matchingExpenses() {
+    const query = filters.search.trim().toLocaleLowerCase();
+
+    return data().expenses.filter((expense) => {
+      const category = categoryName(expense, "expenses");
+
+      const title = String(expense.title || "");
+
+      const date = String(expense.date || "");
+
+      return (
+        (!query ||
+          `${title} ${category}`.toLocaleLowerCase().includes(query)) &&
+        (!filters.category || category === filters.category) &&
+        (!filters.from || date >= filters.from) &&
+        (!filters.to || date <= filters.to)
+      );
+    });
+  }
+
+  function refreshExpenseResults() {
+    if (view !== "spending") return;
+
+    const results = document.getElementById("pef-results");
+
+    const summary = document.getElementById("pef-summary");
+
+    if (!results || !summary) return;
+
+    const all = data().expenses;
+    const matched = matchingExpenses();
+
+    results.innerHTML = matched.length
+      ? entryTable(matched, "expenses")
+      : `
+        <div class="empty">
+          <strong>
+            ${all.length ? "No matching expenses" : "No expenses yet"}
+          </strong>
+
+          ${
+            all.length
+              ? "Try changing your search or filters."
+              : "Add your first expense to get started."
+          }
+        </div>
+      `;
+
+    summary.textContent =
+      `Showing ${matched.length} of ${all.length} expenses · ` +
+      `Filtered total: ${money(total(matched))}`;
+  }
+
+  function mountExpenseFilters() {
+    const panel = [...app.querySelectorAll(".panel")].find(
+      (node) =>
+        node.querySelector(".panel-head h2")?.textContent.trim() ===
+        "All expenses",
+    );
+
+    if (!panel) return;
+
+    const heading = panel.querySelector(".panel-head");
+
+    const originalTable = heading?.nextElementSibling;
+
+    if (
+      !heading ||
+      !originalTable ||
+      !originalTable.matches(".table-wrap, .empty")
+    ) {
+      console.warn("Penvoria could not locate the All Expenses table.");
+
+      return;
+    }
+
+    const categories = [
+      ...new Set(data().expenses.map((item) => categoryName(item, "expenses"))),
+    ].sort((a, b) => a.localeCompare(b));
+
+    if (filters.category && !categories.includes(filters.category)) {
+      filters.category = "";
+    }
+
+    const [year, monthNumber] = month.split("-").map(Number);
+
+    const lastDay = new Date(year, monthNumber, 0).getDate();
+
+    const minDate = `${month}-01`;
+
+    const maxDate = `${month}-${String(lastDay).padStart(2, "0")}`;
+
+    const controls = document.createElement("div");
+
+    controls.id = "pef-controls";
+
+    controls.innerHTML = `
+      <div class="pef-grid">
+        <label class="pef-field pef-search">
+          <span>Search expenses</span>
+
+          <input
+            id="pef-search"
+            type="search"
+            placeholder="Description or category"
+            autocomplete="off"
+            value="${escapeHtml(filters.search)}"
+          >
+        </label>
+
+        <label class="pef-field pef-category">
+          <span>Category</span>
+
+          <select id="pef-category">
+            <option value="">
+              All categories
+            </option>
+
+            ${categories
+              .map(
+                (category) => `
+                  <option
+                    value="${escapeHtml(category)}"
+                    ${category === filters.category ? "selected" : ""}
+                  >
+                    ${escapeHtml(category)}
+                  </option>
+                `,
+              )
+              .join("")}
+          </select>
+        </label>
+
+        <label class="pef-field">
+          <span>From date</span>
+
+          <input
+            id="pef-from"
+            type="date"
+            min="${minDate}"
+            max="${maxDate}"
+            value="${escapeHtml(filters.from)}"
+          >
+        </label>
+
+        <label class="pef-field">
+          <span>To date</span>
+
+          <input
+            id="pef-to"
+            type="date"
+            min="${minDate}"
+            max="${maxDate}"
+            value="${escapeHtml(filters.to)}"
+          >
+        </label>
+      </div>
+
+      <div class="pef-footer">
+        <span
+          id="pef-summary"
+          role="status"
+          aria-live="polite"
+        ></span>
+
+        <button
+          id="pef-clear"
+          type="button"
+          class="secondary"
+        >
+          Clear filters
+        </button>
+      </div>
+    `;
+
+    heading.after(controls);
+
+    const results = document.createElement("div");
+
+    results.id = "pef-results";
+    controls.after(results);
+
+    originalTable.remove();
+
+    refreshExpenseResults();
+  }
+
+  function updateFilterState(target) {
+    if (target.id === "pef-search") {
+      filters.search = target.value;
+    }
+
+    if (target.id === "pef-category") {
+      filters.category = target.value;
+    }
+
+    if (target.id === "pef-from") {
+      filters.from = target.value;
+    }
+
+    if (target.id === "pef-to") {
+      filters.to = target.value;
+    }
+  }
+
+  /* ------------------------------------------
+     4. QUICK EXPENSE
+     ------------------------------------------ */
+
+  function quickExpenseDate(selectedMonth) {
+    if (selectedMonth === todayMonth()) {
+      return (
+        `${selectedMonth}-` + String(new Date().getDate()).padStart(2, "0")
+      );
+    }
+
+    return `${selectedMonth}-01`;
+  }
+
+  function quickExpenseHTML() {
+    const options = CATEGORIES.map(
+      (category) => `
+          <option value="${escapeHtml(category)}">
+            ${escapeHtml(category)}
+          </option>
+        `,
+    ).join("");
+
+    return `
+      <section
+        class="panel pqe-panel"
+        aria-labelledby="pqe-title"
+      >
+        <div class="pqe-heading">
+          <div>
+            <h2 id="pqe-title">Quick expense</h2>
+
+            <p class="panel-sub">
+              Save an expense without opening a popup.
+            </p>
+          </div>
+
+          <span
+            class="pqe-bolt"
+            aria-hidden="true"
+          >⚡</span>
+        </div>
+
+        <form id="pqe-form" autocomplete="off">
+          <div class="pqe-grid">
+            <label class="pqe-field">
+              <span>Amount (MVR)</span>
+
+              <input
+                name="amount"
+                type="text"
+                inputmode="decimal"
+                placeholder="0.00"
+                autocomplete="off"
+                required
+                aria-label="Expense amount in MVR"
+                maxlength="15"
+              >
+            </label>
+
+            <label class="pqe-field">
+              <span>Category</span>
+
+              <select
+                id="pqe-category"
+                name="category"
+                required
+              >
+                <option
+                  value=""
+                  selected
+                  disabled
+                >
+                  Choose category
+                </option>
+
+                ${options}
+              </select>
+            </label>
+
+            <label
+              class="pqe-field pqe-full"
+              id="pqe-custom-row"
+              hidden
+            >
+              <span>Custom category</span>
+
+              <input
+                id="pqe-custom"
+                name="customCategory"
+                type="text"
+                maxlength="60"
+                placeholder="Enter your category"
+              >
+            </label>
+
+            <label class="pqe-field pqe-full">
+              <span>Description (optional)</span>
+
+              <input
+                name="title"
+                type="text"
+                maxlength="80"
+                placeholder="What did you spend on?"
+              >
+            </label>
+          </div>
+
+          <div class="pqe-footer">
+            <small>
+              Date: ${quickExpenseDate(month)}
+              · ${escapeHtml(monthLabel(month))}
+            </small>
+
+            <button
+              class="primary"
+              type="submit"
+            >
+              Save expense
+            </button>
+          </div>
+
+          <p
+            id="pqe-message"
+            class="pqe-message"
+            role="status"
+            aria-live="polite"
+          ></p>
+        </form>
+      </section>
+    `;
+  }
+
+  function handleQuickExpenseSubmit(form) {
+    const message = form.querySelector("#pqe-message");
+
+    const fail = (text) => {
+      message.textContent = text;
+      message.classList.add("pqe-error");
+    };
+
+    if (!window.penvoriaCloud?.ready) {
+      fail(
+        "Your cloud data is not ready. " + "Please try again after it loads.",
+      );
+
+      return;
+    }
+
+    const raw = form.elements
+      .namedItem("amount")
+      .value.trim()
+      .replace(",", ".");
+
+    const expenseAmount = Number(raw);
+
+    if (
+      !/^\d+(?:\.\d{1,2})?$/.test(raw) ||
+      !Number.isFinite(expenseAmount) ||
+      expenseAmount <= 0
+    ) {
+      fail("Enter a valid amount, for example 125.50.");
+
+      return;
+    }
+
+    const category = form.elements.namedItem("category").value;
+
+    if (!CATEGORIES.includes(category)) {
+      fail("Choose an expense category.");
+      return;
+    }
+
+    const customCategory = form.elements
+      .namedItem("customCategory")
+      .value.trim();
+
+    if (category === "Other / Custom" && !customCategory) {
+      fail("Enter the name of your custom category.");
+      return;
+    }
+
+    const description = form.elements.namedItem("title").value.trim();
+
+    const expense = {
+      id: makeId(),
+      amount: round(expenseAmount),
+      category,
+
+      title:
+        description ||
+        (category === "Other / Custom" ? customCategory : category),
+
+      date: quickExpenseDate(month),
+      type: "other",
+    };
+
+    if (category === "Other / Custom") {
+      expense.customCategory = customCategory;
+    }
+
+    expense.type = isNeed(expense) ? "need" : "other";
+
+    // The core application already provides
+    // the correct save and calculation logic.
+    data().expenses.push(expense);
+    save();
+
+    // Close the mobile keyboard before rerendering.
+    if (form.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+
+    render();
+
+    const confirmation = document.getElementById("pqe-message");
+
+    if (confirmation) {
+      confirmation.classList.remove("pqe-error");
+
+      confirmation.textContent =
+        `${money(expense.amount)} added to ` +
+        `${categoryName(expense, "expenses")}.`;
+    }
+  }
+
+  /* ------------------------------------------
+     5. ONE RENDER HOOK
+     ------------------------------------------ */
+
+  render = function (...args) {
+    const result = coreRender(...args);
+
+    // Keep filters within their selected month.
+    if (month !== selectedFilterMonth) {
+      selectedFilterMonth = month;
+      resetFilters();
+    }
+
+    if (view === "dashboard") {
+      const warnings = overviewWarnings(totals(data()));
+
+      if (warnings) {
+        app.insertAdjacentHTML("afterbegin", warnings);
+      }
+    } else if (view === "history") {
+      app.insertAdjacentHTML("afterbegin", analyticsHTML());
+    } else if (view === "spending") {
+      const warnings = spendingWarnings(totals(data()));
+
+      app.insertAdjacentHTML("afterbegin", quickExpenseHTML() + warnings);
+
+      mountExpenseFilters();
+    }
+
+    return result;
+  };
+
+  /* ------------------------------------------
+     6. DELEGATED EVENTS (BOUND ONCE)
+     ------------------------------------------ */
+
+  app.addEventListener("input", (event) => {
+    if (!event.target.closest("#pef-controls")) {
+      return;
+    }
+
+    updateFilterState(event.target);
+    refreshExpenseResults();
+  });
+
+  app.addEventListener("change", (event) => {
+    // Quick Expense custom category.
+    if (event.target.id === "pqe-category") {
+      const row = document.getElementById("pqe-custom-row");
+
+      const input = document.getElementById("pqe-custom");
+
+      if (!row || !input) return;
+
+      const custom = event.target.value === "Other / Custom";
+
+      row.hidden = !custom;
+      input.required = custom;
+
+      if (!custom) {
+        input.value = "";
+      }
+
+      return;
+    }
+
+    // Expense filter changes.
+    if (!event.target.closest("#pef-controls")) {
+      return;
+    }
+
+    updateFilterState(event.target);
+    refreshExpenseResults();
+  });
+
+  app.addEventListener("click", (event) => {
+    if (!event.target.closest("#pef-clear")) {
+      return;
+    }
+
+    resetFilters();
+
+    for (const id of ["pef-search", "pef-category", "pef-from", "pef-to"]) {
+      const field = document.getElementById(id);
+
+      if (field) {
+        field.value = "";
+      }
+    }
+
+    refreshExpenseResults();
+  });
+
+  app.addEventListener("submit", (event) => {
+    if (event.target.id !== "pqe-form") {
+      return;
+    }
+
+    event.preventDefault();
+
+    handleQuickExpenseSubmit(event.target);
+  });
+})();
+``````
+
