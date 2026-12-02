@@ -11995,3 +11995,2788 @@ Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16
 </html>
 ``````
 
+### `savings-goals-model.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/savings-goals-model.js)
+
+``````javascript
+"use strict";
+(function goalsModel(){
+ const validMonth = key=>/^\d{4}-(0[1-9]|1[0-2])$/.test(String(key));
+ function validDate(key) {
+  if(!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(String(key)))return false;
+  const date=new Date(Date.UTC(Number(key.slice(0,4)),Number(key.slice(5,7))-1,Number(key.slice(8))));
+  return date.toISOString().slice(0,10)===key;
+ }
+ function collectGoals(months,selectedMonth=null,includeDeleted=false) {
+  const records=months&&typeof months==="object"?months:{};
+  const result=[],seen=new Set();
+  for(const key of Object.keys(records).sort()){
+   if(!validMonth(key)||(selectedMonth&&key>selectedMonth))continue;
+   for(const goal of Array.isArray(records[key]?.goals)?records[key].goals:[]){
+    if(!goal||typeof goal.id!=="string"||!goal.id||seen.has(goal.id)||(!includeDeleted&&goal.deleted))continue;
+    const amount=Number(goal.target);
+    if(!Number.isFinite(amount)||amount<=0)continue;
+    seen.add(goal.id);
+    result.push({...goal,ownerMonth:key,target:Math.round(amount*100)/100});
+   }
+  }
+  return result;
+ }
+ function goalProgress(goal,months) {
+  if(!goal?.id)return{transferred:0,remaining:0,percent:0,count:0};
+  let cents=0,count=0;
+  for(const [key,record] of Object.entries(months||{})){
+   if(!validMonth(key)||key<goal.ownerMonth)continue;
+   for(const saving of Array.isArray(record?.savings)?record.savings:[]){
+    if(!saving||saving.goalId!==goal.id)continue;
+    const n=Number(saving.transferred);
+    if(Number.isFinite(n)&&n>0){cents+=Math.round(n*100);count++;}
+   }
+  }
+  const target=Math.max(1,Math.round(Number(goal.target)*100));
+  return{
+   transferred:cents/100,remaining:Math.max(0,target-cents)/100,
+   percent:Math.min(100,Math.round(cents/target*10000)/100),count
+  };
+ }
+
+ // Display all saved entries linked to a goal, including zero-transfer plans.
+ // This is read-only and does not change existing financial records.
+ function linkedTransactions(goal,months) {
+  if(!goal?.id)return[];
+  const result=[];
+  for(const key of Object.keys(months||{}).sort()){
+   if(!validMonth(key)||key<goal.ownerMonth)continue;
+   const entries=Array.isArray(months[key]?.savings)?months[key].savings:[];
+   for(const item of entries){
+    if(!item||item.goalId!==goal.id)continue;
+    const planned=Number(item.amount),transferred=Number(item.transferred);
+    result.push({
+     month:key,id:typeof item.id==="string"?item.id:"",
+     title:String(item.title||"Savings entry"),
+     date:validDate(item.date)&&item.date.startsWith(key+"-")?item.date:null,
+     planned:Number.isFinite(planned)&&planned>=0?Math.round(planned*100)/100:0,
+     transferred:Number.isFinite(transferred)&&transferred>=0?Math.round(transferred*100)/100:0
+    });
+   }
+  }
+  return result.sort((a,b)=>(b.date||b.month).localeCompare(a.date||a.month)||a.title.localeCompare(b.title));
+ }
+ const api={validMonth,validDate,collectGoals,goalProgress,linkedTransactions};
+ if(typeof window!=="undefined")window.PenvoriaGoalsModel=api;
+ if(typeof module!=="undefined"&&module.exports)module.exports=api;
+})();
+``````
+
+### `savings-goals.css`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/savings-goals.css)
+
+``````css
+/* Savings Goals uses existing Penvoria theme variables. */
+.pg-shortcut{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
+.pg-shortcut .panel-sub{margin:0}.pg-shortcut button{min-height:40px}
+.pg-list{display:grid;gap:12px;margin-top:16px}
+.pg-card{border:1px solid var(--border);border-radius:12px;background:var(--bg);padding:15px;min-width:0}
+.pg-card-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.pg-card h3{margin:0 0 5px;font-size:15px}.pg-card small,.pg-meta,.pg-muted{color:var(--muted);font-size:12px}
+.pg-card strong{font-size:13px;overflow-wrap:anywhere}.pg-progress{height:9px;border-radius:99px;background:var(--border);overflow:hidden;margin:14px 0}
+.pg-progress span{display:block;height:100%;background:var(--accent);border-radius:99px}
+.pg-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
+.pg-actions button{min-height:40px}
+.pg-editor{border-color:var(--accent)}
+.pg-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+.pg-fields label{display:grid;gap:5px;font-size:13px;font-weight:600;min-width:0}
+.pg-fields input{min-width:0;width:100%;min-height:43px;border:1px solid var(--border);border-radius:8px;padding:9px;background:var(--panel);color:var(--text);font-size:16px}
+@media(max-width:700px){.pg-fields{grid-template-columns:minmax(0,1fr)}.pg-actions button{flex:1 1 auto}.pg-shortcut button{width:100%}}
+
+/* Saved transfers linked to active, archived and recoverably deleted goals. */
+.pg-transactions{margin-top:14px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:var(--panel)}
+.pg-transactions summary{cursor:pointer;font-size:13px;font-weight:700;color:var(--text);padding:3px 0}
+.pg-transactions summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.pg-transaction-list{list-style:none;margin:12px 0 8px;padding:0;display:grid;gap:10px}
+.pg-transaction-list li{display:flex;align-items:start;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--border)}
+.pg-transaction-list li>div{min-width:0}
+.pg-transaction-list strong{display:block;font-size:13px;overflow-wrap:anywhere}
+.pg-transaction-list small{display:block;margin-top:4px;color:var(--muted)}
+.pg-transaction-values{text-align:right}
+.pg-delete{color:var(--danger,#d25b58)!important}
+@media(max-width:500px){.pg-transaction-list li{gap:8px}.pg-transaction-values{max-width:50%}}
+``````
+
+### `savings-goals.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/savings-goals.js)
+
+``````javascript
+"use strict";
+(function installGoals(){
+ const root=document.getElementById("app");
+ const model=window.PenvoriaGoalsModel;
+ if(!root||!model)return;
+ const safe=value=>escapeHtml(value==null?"":String(value));
+ let editingId=null,showArchived=false,showDeleted=false;
+ const isReady=()=>!!window.penvoriaCloud?.ready&&!!window.penvoriaCloud?.user;
+ const list=(includeDeleted=false)=>model.collectGoals(state.months||{},null,includeDeleted);
+ const find=id=>list().find(x=>x.id===id);
+ function validLink(id,key,entryId=null){
+  const g=list(true).find(x=>x.id===id);
+  if(!g||g.ownerMonth>key)return false;
+  if(!g.archived&&!g.deleted)return true;
+  // Existing Savings entries remain editable after their goal is archived.
+  // Archived goals cannot be newly attached to a different transfer.
+  return!!(entryId&&state.months?.[key]?.savings?.some(
+    x=>x.id===entryId&&x.goalId===id
+  ));
+ }
+ function optionsHTML(selected="",key=month){
+  if(!isReady())return"";
+  const options=list(true).filter(g=>g.ownerMonth<=key&&(!g.archived&&!g.deleted||g.id===selected));
+  return `<div class="field">
+    <label for="f_goalId">Savings goal (optional)</label>
+    <select id="f_goalId" name="goalId"><option value="">No linked goal</option>
+    ${options.map(g=>`<option value="${safe(g.id)}" ${selected===g.id?"selected":""}>
+      ${safe(g.title)}${g.deleted?" (deleted)":g.archived?" (archived)":""}</option>`).join("")}
+    </select><small>Only the amount actually transferred counts as progress.</small></div>`;
+ }
+ function canEdit(key){
+  const c=window.penvoriaCloud;
+  return!!(isReady()&&navigator.onLine&&!c.recoveryError&&!c.syncing&&!c.conflicts?.size&&!c.drafts?.[key]);
+ }
+ function persist(key){window.penvoriaCloud.queueSave(key,state.months[key]);}
+ function editorHTML(){
+  const g=editingId==="new"?null:find(editingId);
+  return `<section class="panel pg-editor"><h2>${g?"Edit":"New"} savings goal</h2>
+   <form id="pg-form"><div class="pg-fields">
+    <label>Goal name<input name="title" type="text" required maxlength="80" value="${safe(g?.title||"")}" placeholder="Emergency fund"></label>
+    <label>Target amount (MVR)<input name="target" type="number" min="0.01" step="0.01" required value="${safe(g?.target||"")}"></label>
+    <label>Deadline (optional)<input name="deadline" type="date" value="${safe(g?.deadline||"")}"></label>
+   </div><p class="pr-note">A goal is stored in its creation month. Only linked actual savings transfers add progress.</p>
+   <div class="pg-actions"><button class="primary" type="submit">Save goal</button>
+    <button class="secondary" type="button" data-pg-cancel>Cancel</button></div></form></section>`;
+ }
+ function transactionsHTML(g){
+  const entries=model.linkedTransactions(g,state.months||{});
+  return `<details class="pg-transactions">
+    <summary>Linked savings entries (${entries.length})</summary>
+    ${entries.length?`<ul class="pg-transaction-list">
+      ${entries.map(item=>`<li>
+        <div><strong>${safe(item.title)}</strong>
+          <small>${safe(item.date||item.month)}</small></div>
+        <div class="pg-transaction-values">
+          <strong>${money(item.transferred)} transferred</strong>
+          <small>${money(item.planned)} planned</small>
+        </div>
+      </li>`).join("")}
+    </ul>`:'<p class="pg-muted">No linked savings entries.</p>'}
+    <p class="pg-muted">These are saved Savings entries. Edit their details in Planning for the corresponding month.</p>
+  </details>`;
+ }
+ function card(g){
+  const p=model.goalProgress(g,state.months);
+  return `<article class="pg-card">
+    <div class="pg-card-top"><div><h3>${safe(g.title)}</h3>
+      <small>${g.archived?"Archived":p.remaining===0?"Goal reached":"In progress"}${g.deadline?" · Target "+safe(g.deadline):""}</small>
+    </div><strong>${money(p.transferred)} / ${money(g.target)}</strong></div>
+    <div class="pg-progress" role="progressbar" aria-label="${safe(g.title)} progress"
+      aria-valuenow="${p.percent}" aria-valuemin="0" aria-valuemax="100">
+      <span style="width:${p.percent}%"></span></div>
+    <p class="pg-meta">${p.percent.toFixed(1)}% funded · ${money(p.remaining)} remaining · ${p.count} transfer(s)</p>
+    ${transactionsHTML(g)}
+    <div class="pg-actions">
+      ${g.deleted?`<button type="button" class="secondary" data-pg-undelete="${safe(g.id)}">Restore deleted goal</button>`:
+      `${g.archived?"":`<button type="button" class="primary" data-pg-contribute="${safe(g.id)}">Record transfer</button>`}
+      <button type="button" class="secondary" data-pg-edit="${safe(g.id)}">Edit</button>
+      <button type="button" class="secondary" data-pg-archive="${safe(g.id)}">${g.archived?"Restore":"Archive"}</button>
+      ${g.archived?`<button type="button" class="secondary pg-delete" data-pg-delete="${safe(g.id)}">Delete goal</button>`:""}`}
+    </div></article>`;
+ }
+ function goalsHTML(){
+  if(!isReady())return'<section class="panel"><h2>Savings goals</h2><p>Sign in to view your goals.</p></section>';
+  const all=list(true),records=all.filter(x=>!x.deleted),deleted=all.filter(x=>x.deleted),active=records.filter(x=>!x.archived),archived=records.filter(x=>x.archived);
+  const cents=arr=>arr.reduce((n,g)=>n+Math.round(g.target*100),0)/100;
+  const amounts=active.reduce((n,g)=>n+Math.round(model.goalProgress(g,state.months).transferred*100),0)/100;
+  return `<section class="panel">
+    <div class="panel-head"><div><h2>Savings goals</h2>
+      <p class="panel-sub">Track real transfers against your targets.</p></div>
+      <button type="button" class="primary" data-pg-new>+ New goal</button></div>
+    <p>${active.length} active goal(s) · ${money(amounts)} transferred · ${money(cents(active))} targeted</p>
+    <p class="pr-note">Planned savings alone do not count. Use Record transfer or link an existing Savings entry in Planning.</p>
+   </section>
+   ${editingId!==null?editorHTML():""}
+   <section class="panel"><h2>Active goals</h2>
+    <div class="pg-list">${active.length?active.map(card).join(""):'<p class="pg-muted">Create your first savings goal.</p>'}</div>
+   </section>
+   ${archived.length?`<section class="panel"><div class="panel-head"><h2>Archived (${archived.length})</h2>
+    <button type="button" class="secondary" data-pg-toggle>${showArchived?"Hide":"Show"} archived</button></div>
+    ${showArchived?`<div class="pg-list">${archived.map(card).join("")}</div>`:""}
+   </section>`:""}
+   ${deleted.length?`<section class="panel"><div class="panel-head"><h2>Deleted goals (${deleted.length})</h2>
+    <button type="button" class="secondary" data-pg-toggle-deleted>${showDeleted?"Hide":"Show"} deleted</button></div>
+    <p class="pg-muted">Deleted goals are hidden from active and archived lists. Their saved transactions are preserved. You can restore them here.</p>
+    ${showDeleted?`<div class="pg-list">${deleted.map(card).join("")}</div>`:""}
+   </section>`:""}`;
+ }
+ const oldRender=render;
+ render=function(...args){
+  const result=oldRender(...args);
+  if(view==="goals")root.innerHTML=goalsHTML();
+  else if(view==="planning")root.insertAdjacentHTML("afterbegin",
+   `<section class="panel pg-shortcut"><div><h2>Savings goals</h2>
+    <p class="panel-sub">Track progress towards targets using actual transfers.</p></div>
+    <button type="button" class="secondary" data-pg-open>View savings goals</button></section>`);
+  return result;
+ };
+ root.addEventListener("click",event=>{
+  const btn=event.target.closest("button");if(!btn)return;
+  if(btn.hasAttribute("data-pg-open")){view="goals";editingId=null;render();return;}
+  if(view!=="goals")return;
+  if(btn.hasAttribute("data-pg-new")){editingId="new";render();return;}
+  if(btn.hasAttribute("data-pg-cancel")){editingId=null;render();return;}
+  if(btn.hasAttribute("data-pg-toggle")){showArchived=!showArchived;render();return;}
+  if(btn.hasAttribute("data-pg-toggle-deleted")){showDeleted=!showDeleted;render();return;}
+  if(btn.dataset.pgDelete||btn.dataset.pgUndelete){
+   const deleting=!!btn.dataset.pgDelete;
+   const g=list(true).find(x=>x.id===(btn.dataset.pgDelete||btn.dataset.pgUndelete));
+   if(!g||(deleting?(!g.archived||g.deleted):!g.deleted))return;
+   if(!canEdit(g.ownerMonth)){alert("Wait for All changes saved and resolve cloud conflicts before modifying this goal.");return;}
+   const entries=model.linkedTransactions(g,state.months||{});
+   if(!confirm(deleting?
+     `Delete archived goal "${g.title}"?\n\nIt will disappear from the goal lists. ${entries.length} linked savings entries will remain unchanged. You can restore this goal under Deleted goals.`:
+     `Restore deleted goal "${g.title}" to Archived goals?`))return;
+   if(!canEdit(g.ownerMonth))return;
+   const item=state.months[g.ownerMonth]?.goals?.find(x=>x.id===g.id);
+   if(!item||Boolean(item.deleted)===deleting)return;
+   item.deleted=deleting;
+   // An undeleted goal stays archived until explicitly restored.
+   item.archived=true;
+   persist(g.ownerMonth);
+   editingId=null;
+   render();
+   return;
+  }
+  if(btn.dataset.pgEdit){editingId=btn.dataset.pgEdit;render();return;}
+  if(btn.dataset.pgContribute){
+   const g=find(btn.dataset.pgContribute);
+   if(!g||g.archived||month<g.ownerMonth){alert("Select the goal's creation month or later.");return;}
+   openModal("savings",null,{goalId:g.id});
+   return;
+  }
+  if(btn.dataset.pgArchive){
+   const g=find(btn.dataset.pgArchive);
+   if(!g||!canEdit(g.ownerMonth)){alert("Wait for cloud sync before editing this goal.");return;}
+   const yes=confirm(`${g.archived?"Restore":"Archive"} goal "${g.title}"? Existing transfers stay in Spending history.`);
+   if(!yes||!canEdit(g.ownerMonth))return;
+   const existing=state.months[g.ownerMonth]?.goals?.find(x=>x.id===g.id);
+   if(!existing)return;
+   existing.archived=!g.archived;
+   persist(g.ownerMonth);render();
+  }
+ });
+ root.addEventListener("submit",event=>{
+  if(event.target.id!=="pg-form"||view!=="goals")return;
+  event.preventDefault();
+  const g=editingId==="new"?null:find(editingId);
+  if(editingId!=="new"&&!g)return;
+  const key=g?.ownerMonth||month;
+  if(!canEdit(key)){alert("Wait for All changes saved and resolve conflicts before changing goals.");return;}
+  const form=new FormData(event.target);
+  const title=String(form.get("title")||"").trim(),target=Number(form.get("target"));
+  const deadline=String(form.get("deadline")||"");
+  if(!title||title.length>80||!Number.isFinite(target)||target<0.01||
+     (deadline&&!model.validDate(deadline))){alert("Enter a name, positive target and valid date.");return;}
+  const item=g?state.months[key]?.goals?.find(x=>x.id===g.id):null;
+  if(g&&!item)return;
+  const next={id:g?.id||makeId(),title,target:Math.round(target*100)/100,
+    deadline,archived:g?.archived||false};
+  if(item)Object.assign(item,next);
+  else data(key).goals.push(next);
+  persist(key);editingId=null;render();
+ });
+ window.PenvoriaGoals={validLink,optionsHTML};
+})();
+``````
+
+### `spending-insights-model.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/spending-insights-model.js)
+
+``````javascript
+"use strict";
+(function spendingModel(){
+ const validMonth=k=>/^\d{4}-(0[1-9]|1[0-2])$/.test(String(k));
+ const cents=n=>Math.round(Number(n)*100);
+ function shiftMonth(key,delta){
+  if(!validMonth(key)||!Number.isInteger(delta))return null;
+  const d=new Date(Date.UTC(Number(key.slice(0,4)),Number(key.slice(5))-1+delta,1));
+  return String(d.getUTCFullYear()).padStart(4,"0")+"-"+String(d.getUTCMonth()+1).padStart(2,"0");
+ }
+ function categoryName(item,type="expenses"){
+  if(!item||typeof item!=="object")return "Uncategorized";
+  if(item.category==="Other / Custom"){
+    return String(item.customCategory||item.title||"Other / Custom").trim()||"Other / Custom";
+  }
+  return String(item.category||(type==="needs"?item.title:"")||"Uncategorized").trim()||"Uncategorized";
+ }
+ function monthSpending(record={},key=""){
+  const byCategory=new Map(),byDay=new Map(),allocations=new Map();
+  let totalCents=0,count=0;
+  for(const item of Array.isArray(record?.expenses)?record.expenses:[]){
+   const v=Number(item?.amount);
+   if(!Number.isFinite(v)||v<=0)continue;
+   const amt=cents(v);
+   totalCents+=amt;count++;
+   const cat=categoryName(item);
+   byCategory.set(cat,(byCategory.get(cat)||0)+amt);
+   const date=String(item?.date||"");
+   if(key&&date.startsWith(key+"-")&&/^\d{4}-\d{2}-\d{2}$/.test(date)){
+    const day=Number(date.slice(8,10));
+    const last=new Date(Date.UTC(Number(key.slice(0,4)),Number(key.slice(5)),0)).getUTCDate();
+    if(day>=1&&day<=last)byDay.set(date,(byDay.get(date)||0)+amt);
+   }
+  }
+  for(const item of Array.isArray(record?.needs)?record.needs:[]){
+   const amount=Number(item?.amount);
+   if(!Number.isFinite(amount)||amount<=0)continue;
+   const cat=categoryName(item,"needs");
+   allocations.set(cat,(allocations.get(cat)||0)+cents(amount));
+  }
+  const categories=[...byCategory].map(([name,amountCents])=>{
+   const budgetCents=allocations.get(name)||0;
+   return{name,amount:amountCents/100,share:totalCents?Math.round(amountCents/totalCents*10000)/100:0,
+    planned:budgetCents/100,overBudget:budgetCents>0&&amountCents>budgetCents};
+  }).sort((a,b)=>b.amount-a.amount||a.name.localeCompare(b.name));
+  const days=[...byDay].map(([date,amt])=>({date,amount:amt/100}))
+   .sort((a,b)=>b.amount-a.amount||a.date.localeCompare(b.date));
+  return{total:totalCents/100,count,average:count?Math.round(totalCents/count)/100:0,
+    categories,days,allocations:[...allocations].map(([name,amount])=>({name,amount:amount/100}))};
+ }
+ function comparison(months,month){
+  if(!validMonth(month))return null;
+  const entries=months&&typeof months==="object"?months:{};
+  const prevMonth=shiftMonth(month,-1);
+  const current=monthSpending(entries[month]||{},month);
+  const previous=monthSpending(entries[prevMonth]||{},prevMonth);
+  const hasPrevious=Object.hasOwn(entries,prevMonth);
+  const prevMap=new Map(previous.categories.map(c=>[c.name,c.amount]));
+  const categories=current.categories.map(c=>({...c,
+    previous:prevMap.get(c.name)||0,delta:Math.round((c.amount-(prevMap.get(c.name)||0))*100)/100}));
+  return{month,previousMonth:prevMonth,current,previous,hasPrevious,
+    difference:Math.round((current.total-previous.total)*100)/100,
+    percentChange:previous.total>0?
+      Math.round((current.total-previous.total)/previous.total*10000)/100:null,
+    categories};
+ }
+ function trend(months,month,count=6){
+  if(!validMonth(month)||!Number.isInteger(count)||count<1||count>24)return[];
+  const entries=months&&typeof months==="object"?months:{};
+  return Array.from({length:count},(_,i)=>{
+    const key=shiftMonth(month,i-count+1);
+    return{month:key,...monthSpending(entries[key]||{},key),hasData:Object.hasOwn(entries,key)};
+  });
+ }
+ const api={shiftMonth,categoryName,monthSpending,comparison,trend};
+ if(typeof window!=="undefined")window.PenvoriaSpendingInsights=api;
+ if(typeof module!=="undefined"&&module.exports)module.exports=api;
+})();
+``````
+
+### `spending-insights-ui.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/spending-insights-ui.js)
+
+``````javascript
+"use strict";
+(function spendingUI(){
+ const root=document.getElementById("app"),logic=window.PenvoriaSpendingInsights;
+ if(!root||!logic)return;
+ const safe=x=>escapeHtml(x==null?"":String(x));
+ const compactMonth=key=>{
+  if(!key)return"";
+  return new Date(key+"-01T12:00:00").toLocaleDateString("en-US",{month:"short",year:"2-digit"});
+ };
+ function html(){
+  if(!window.penvoriaCloud?.ready)return'<section class="panel"><h2>Spending insights</h2><p>Sign in to explore your spending.</p></section>';
+  const report=logic.comparison(state.months||{},month);
+  if(!report)return'<section class="panel">Select a valid month.</section>';
+  const cur=report.current;
+  const trends=logic.trend(state.months,month,6);
+  const highest=Math.max(1,...trends.map(x=>x.total));
+  const biggest=cur.categories[0];
+  const change=report.percentChange===null?"Not comparable":
+    (report.percentChange>0?"+":"")+report.percentChange.toFixed(1)+"%";
+  const diff=report.difference>0?"increase":report.difference<0?"decrease":"no change";
+  const allocWarnings=cur.categories.filter(x=>x.overBudget);
+  return `<section class="panel si-intro">
+      <div class="panel-head"><div><h2>Spending insights</h2>
+        <p class="panel-sub">Analyze actual expenses for ${safe(monthLabel(month))}.</p></div>
+        <button class="secondary" type="button" data-si-spending>Back to Spending</button></div>
+      <div class="si-kpis">
+        <div><span>Spent this month</span><strong>${money(cur.total)}</strong></div>
+        <div><span>Transactions</span><strong>${cur.count}</strong></div>
+        <div><span>Average transaction</span><strong>${money(cur.average)}</strong></div>
+        <div><span>Largest category</span><strong>${biggest?safe(biggest.name):"No expenses"}</strong></div>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>Month-over-month comparison</h2>
+      <p class="panel-sub">${safe(monthLabel(report.previousMonth))} vs ${safe(monthLabel(month))}</p>
+      ${report.hasPrevious?`
+        <div class="si-compare">
+          <div><small>Previous month</small><strong>${money(report.previous.total)}</strong></div>
+          <div><small>Current month</small><strong>${money(cur.total)}</strong></div>
+          <div><small>Change</small><strong>${safe(change)}</strong></div>
+        </div>
+        <p class="pr-note">Expenses ${diff} by ${money(Math.abs(report.difference))} from the previous month.
+          Percentage is unavailable when the previous month had no recorded spending.</p>
+      `:'<p class="pg-muted">No previous-month budget record yet; a comparison will appear once it exists.</p>'}
+    </section>
+    <section class="panel">
+      <h2>Six-month spending trend</h2>
+      <p class="panel-sub">Monthly total expenses, including months with no recorded spending.</p>
+      <div class="si-trend" role="group" aria-label="Last six months spending trend">
+        ${trends.map(t=>`
+          <div class="si-month">
+            <strong>${money(t.total)}</strong>
+            <div class="si-bar-area" role="img" aria-label="${safe(compactMonth(t.month))}: ${money(t.total)}">
+              <div class="si-bar" style="height:${Math.round(t.total/highest*100)}%"></div>
+            </div>
+            <small>${safe(compactMonth(t.month))}</small>
+          </div>`).join("")}
+      </div>
+    </section>
+    <section class="panel">
+      <h2>Category spending</h2>
+      <p class="panel-sub">Actual transactions by category, their share, and monthly allocation usage.</p>
+      ${cur.categories.length?`<div class="si-category-list">${report.categories.map(c=>`
+        <div class="si-category">
+          <div class="si-category-top"><strong>${safe(c.name)}</strong>
+            <span>${money(c.amount)} · ${c.share.toFixed(1)}%</span></div>
+          <div class="si-category-track"><span style="width:${Math.min(100,c.share)}%"></span></div>
+          <small>${c.planned>0?`${money(c.planned)} planned · ${c.overBudget?"Over budget":"Within plan"}`:
+            "No matching Needs allocation"}
+            ${report.hasPrevious?` · ${c.delta>0?"+":""}${money(c.delta)} vs previous month`:""}</small>
+        </div>`).join("")}</div>`:'<p class="pg-muted">No recorded expenses for this month.</p>'}
+      ${allocWarnings.length?`<p class="si-warning">${allocWarnings.length} categor${allocWarnings.length===1?"y is":"ies are"} over its monthly allocation.</p>`:""}
+    </section>
+    <section class="panel">
+      <h2>Highest spending days</h2>
+      <p class="panel-sub">The five dates with the most recorded expenses in ${safe(monthLabel(month))}.</p>
+      ${cur.days.length?`<div class="si-days">${cur.days.slice(0,5).map(day=>`
+        <div><span>${safe(day.date)}</span><strong>${money(day.amount)}</strong></div>
+      `).join("")}</div>`:'<p class="pg-muted">No dated transactions in this month.</p>'}
+    </section>
+  `;
+ }
+ const old=render;
+ render=function(...args){
+  const result=old(...args);
+  if(view==="insights")root.innerHTML=html();
+  else if(view==="spending"||view==="history"){
+   root.insertAdjacentHTML("afterbegin",`<section class="panel si-shortcut">
+    <div><h2>Spending insights</h2><p class="panel-sub">
+      Monthly comparisons, categories, and expensive days.</p></div>
+    <button type="button" class="secondary" data-si-open>View spending insights</button>
+    </section>`);
+  }
+  return result;
+ };
+ root.addEventListener("click",event=>{
+  const button=event.target.closest("button");
+  if(!button)return;
+  if(button.hasAttribute("data-si-open")){
+   view="insights";render();return;
+  }
+  if(button.hasAttribute("data-si-spending")){
+   view="spending";render();
+  }
+ });
+})();
+``````
+
+### `spending-insights.css`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/spending-insights.css)
+
+``````css
+/* v1.7 spending insights, respecting light/dark Penvoria tokens. */
+.si-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-top:14px}
+.si-kpis>div{border:1px solid var(--border);background:var(--bg);padding:12px;border-radius:11px;min-width:0}
+.si-kpis span,.si-compare small{display:block;color:var(--muted);font-size:12px;margin-bottom:7px}
+.si-kpis strong,.si-compare strong{font-size:16px;overflow-wrap:anywhere}
+.si-compare{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}
+.si-compare>div{padding:13px;border:1px solid var(--border);border-radius:10px;background:var(--bg);min-width:0}
+.si-trend{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;overflow-x:auto;margin:16px 0 8px}
+.si-month{display:grid;grid-template-rows:auto 170px auto;gap:7px;text-align:center;min-width:0}
+.si-month strong{font-size:10px;overflow-wrap:anywhere}
+.si-month small{color:var(--muted);font-size:11px}
+.si-bar-area{display:flex;align-items:flex-end;justify-content:center;min-width:0;border-bottom:1px solid var(--border)}
+.si-bar{width:55%;min-height:0;background:var(--accent);border-radius:6px 6px 0 0}
+.si-category-list{display:grid;gap:16px;margin-top:15px}
+.si-category-top{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:13px}
+.si-category-top strong{overflow-wrap:anywhere}.si-category small{font-size:12px;color:var(--muted);display:block;margin-top:5px}
+.si-category-track{height:9px;background:var(--bg);border-radius:99px;margin:9px 0;overflow:hidden}
+.si-category-track span{display:block;background:var(--accent);height:100%;border-radius:99px}
+.si-warning{color:var(--danger);font-weight:700;font-size:13px;margin-top:14px}
+.si-days{display:grid;gap:10px;margin-top:14px}
+.si-days>div{display:flex;justify-content:space-between;gap:10px;padding-bottom:9px;border-bottom:1px solid var(--border);font-size:13px}
+.si-shortcut{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.si-shortcut .panel-sub{margin:0}.si-shortcut button{min-height:40px}
+@media(max-width:700px){
+ .si-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .si-compare{grid-template-columns:minmax(0,1fr)}
+ .si-trend{gap:3px}.si-month{grid-template-rows:auto 120px auto}
+ .si-month strong{font-size:9px}
+ .si-shortcut button{width:100%}
+}
+``````
+
+### `style.css`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/style.css)
+
+``````css
+/* ==========================================
+   PENVORIA - MAIN STYLESHEET
+   ========================================== */
+
+/* 1. THEME VARIABLES */
+
+:root {
+  color-scheme: light;
+
+  --bg: #f5f8f9;
+  --panel: #ffffff;
+  --text: #1a303d;
+  --muted: #82919c;
+  --border: #e7edef;
+
+  --accent: #11796f;
+  --accent2: #e4f5f1;
+  --sidebar: #ffffff;
+  --danger: #d46262;
+
+  --shadow: 0 8px 28px rgba(23, 46, 60, 0.035);
+
+  --radius: 14px;
+  --card-gap: 20px;
+}
+
+html.dark,
+body.dark {
+  color-scheme: dark;
+
+  --bg: #101c25;
+  --panel: #192b36;
+  --text: #ebf5f6;
+  --muted: #9aaeba;
+  --border: #2d4350;
+
+  --accent: #60d0bf;
+  --accent2: #204641;
+  --sidebar: #162630;
+
+  --shadow: none;
+}
+
+/* 2. GENERAL RESET */
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+
+  font:
+    14px/1.5 Inter,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+}
+
+button,
+input,
+select {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid #59bcb2;
+  outline-offset: 2px;
+}
+
+h1,
+h2,
+h3,
+p {
+  margin-top: 0;
+}
+
+[hidden],
+.hidden {
+  display: none !important;
+}
+
+.positive {
+  color: #158c7b !important;
+}
+
+.negative {
+  color: #d46262 !important;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+/* 3. APPLICATION SHELL */
+
+.shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.main {
+  flex: 1;
+  min-width: 0;
+}
+
+.content {
+  max-width: 1500px;
+  margin: auto;
+  padding: 33px 39px 25px;
+}
+
+/* 4. SIDEBAR */
+
+.sidebar {
+  width: 249px;
+  height: 100vh;
+  flex-shrink: 0;
+
+  position: sticky;
+  top: 0;
+
+  display: flex;
+  flex-direction: column;
+
+  padding: 24px 16px;
+
+  background: var(--sidebar);
+  border-right: 1px solid var(--border);
+}
+
+/* Sidebar brand */
+
+.sidebar .brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+
+  min-width: 0;
+  margin: 0 0 36px;
+  padding: 0 4px;
+
+  color: var(--text);
+  text-decoration: none;
+}
+
+/* Brand icon */
+
+.sidebar .brand-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+
+  border-radius: 12px;
+  background: #128b80;
+  color: #ffffff;
+
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* Brand text */
+
+.sidebar .brand-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+
+  min-width: 0;
+  gap: 4px;
+}
+
+/* Fix: text uses theme color, not fixed white */
+
+.sidebar .brand-name {
+  display: block;
+
+  margin: 0;
+  color: var(--text);
+
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.05;
+  letter-spacing: -0.8px;
+
+  white-space: nowrap;
+}
+
+/* Fix: no inherited negative margins */
+
+.sidebar .brand-tagline {
+  display: block;
+
+  margin: 0;
+  color: var(--muted);
+
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 1.15px;
+  line-height: 1.4;
+
+  white-space: nowrap;
+}
+
+/* Sidebar navigation */
+
+.nav-label {
+  margin: 0 13px 13px;
+
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.6px;
+
+  color: var(--muted);
+}
+
+.sidebar nav {
+  display: grid;
+  gap: 5px;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+
+  padding: 12px 15px;
+
+  border: 0;
+  border-radius: 9px;
+
+  background: transparent;
+  color: var(--muted);
+
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+
+  width: 100%;
+}
+
+.nav:hover,
+.nav.active {
+  background: var(--accent2);
+  color: var(--accent);
+}
+
+/* 5. TOP BAR */
+
+.topbar {
+  height: 73px;
+  padding: 0 39px;
+
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.crumb {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.crumb b {
+  color: var(--text);
+}
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 35px;
+  height: 35px;
+
+  border: 0;
+  border-radius: 9px;
+
+  background: transparent;
+  color: var(--text);
+  font-size: 19px;
+}
+
+.icon-btn:hover {
+  background: var(--accent2);
+}
+
+.avatar {
+  display: grid;
+  place-items: center;
+
+  width: 34px;
+  height: 34px;
+
+  border-radius: 50%;
+
+  background: var(--accent2);
+  color: var(--accent);
+
+  font-weight: 800;
+}
+
+.menu {
+  display: none;
+}
+
+/* 6. PAGE HEADING */
+
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+
+  margin-bottom: 29px;
+}
+
+.eyebrow {
+  margin-bottom: 7px;
+
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.7px;
+}
+
+.heading h1 {
+  margin: 0 0 3px;
+
+  font-size: 29px;
+  letter-spacing: -1.1px;
+}
+
+.heading p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.month-label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.month-label input {
+  max-width: 153px;
+  padding: 10px;
+
+  border: 1px solid var(--border);
+  border-radius: 9px;
+
+  background: var(--panel);
+  color: var(--text);
+}
+
+/* 7. BUTTONS */
+
+.primary,
+.secondary {
+  padding: 11px 17px;
+
+  border: 1px solid transparent;
+  border-radius: 9px;
+
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.primary {
+  background: #11796f;
+  color: #ffffff;
+}
+
+.primary:hover {
+  filter: brightness(0.93);
+}
+
+.secondary {
+  background: var(--panel);
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.secondary:hover {
+  background: var(--bg);
+}
+
+body.dark .primary {
+  background: #138678;
+  color: #ffffff;
+}
+
+.logout-btn {
+  padding: 9px 14px;
+  font-size: 12px;
+}
+
+.mini-btn {
+  padding: 6px;
+
+  border: 0;
+  background: transparent;
+
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.mini-btn.danger {
+  color: var(--danger);
+}
+
+/* 8. SUMMARY CARDS */
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+
+  gap: var(--card-gap);
+  margin-bottom: 24px;
+}
+
+.stat,
+.panel {
+  min-width: 0;
+
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+
+  box-shadow: var(--shadow);
+}
+
+.stat {
+  min-height: 151px;
+  padding: 21px;
+}
+
+.stat-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+
+  color: var(--muted);
+
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.stat-icon {
+  display: grid;
+  place-items: center;
+
+  width: 32px;
+  height: 32px;
+
+  border-radius: 10px;
+
+  background: var(--accent2);
+  color: var(--accent);
+
+  font-size: 18px;
+}
+
+.stat-value {
+  margin: 17px 0 3px;
+
+  font-size: 25px;
+  font-weight: 800;
+  letter-spacing: -0.8px;
+
+  overflow-wrap: anywhere;
+}
+
+.stat-foot {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* 9. DASHBOARD LAYOUT */
+
+.dashboard-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(260px, 1fr);
+
+  gap: 24px;
+  margin-top: 19px;
+}
+
+.panel {
+  padding: 22px;
+  margin-bottom: 20px;
+}
+
+#app > .panel + .panel {
+  margin-top: 24px;
+}
+
+.panel h2 {
+  margin: 0 0 4px;
+
+  font-size: 16px;
+  letter-spacing: -0.3px;
+}
+
+.panel-sub {
+  margin-bottom: 21px;
+
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.panel-head .panel-sub {
+  margin: 0;
+}
+
+/* 10. PROGRESS BARS */
+
+.progress {
+  height: 10px;
+  margin: 10px 0;
+
+  border-radius: 99px;
+  overflow: hidden;
+
+  background: var(--border);
+}
+
+.fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+}
+
+.over-fill {
+  background: #d45656 !important;
+}
+
+.flex-between {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* 11. DATA TABLES */
+
+.table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.data {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.data th {
+  padding: 12px 9px;
+
+  background: var(--bg);
+  color: var(--muted);
+
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.data td {
+  padding: 14px 9px;
+  border-bottom: 1px solid var(--border);
+}
+
+.data tr:last-child td {
+  border-bottom: 0;
+}
+
+.amount {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.pill {
+  display: inline-block;
+
+  padding: 4px 9px;
+  border-radius: 99px;
+
+  background: var(--accent2);
+  color: var(--accent);
+
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* 12. EMPTY STATES */
+
+.empty {
+  padding: 30px 12px;
+
+  color: var(--muted);
+  text-align: center;
+}
+
+.empty strong {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--text);
+}
+
+/* 13. CHARTS AND OVERVIEW */
+
+.barline {
+  display: flex;
+  gap: 4px;
+
+  height: 14px;
+  margin: 18px 0;
+
+  border-radius: 99px;
+  overflow: hidden;
+}
+
+.barline span {
+  height: 100%;
+}
+
+.legend {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.dot {
+  display: inline-block;
+
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+
+  border-radius: 50%;
+}
+
+.kpi {
+  font-size: 23px;
+  font-weight: 800;
+}
+
+/* 14. MONTHLY HISTORY */
+
+.history-list {
+  display: grid;
+  gap: 12px;
+}
+
+.history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+
+  gap: 15px;
+  padding: 17px;
+
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+
+.history-row:hover {
+  background: var(--bg);
+}
+
+/* 15. PLANNING */
+
+.planning-summary {
+  margin-top: 15px;
+}
+
+.planning-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+
+  gap: 12px;
+  margin-top: 18px;
+  padding: 16px;
+
+  border: 1px solid var(--border);
+  border-radius: 12px;
+
+  background: var(--bg);
+  font-size: 14px;
+}
+
+.planning-total strong {
+  font-size: 17px;
+}
+
+.balance-row {
+  margin-top: 8px;
+  padding-top: 16px;
+
+  border-top: 1px solid var(--border);
+  font-size: 16px;
+}
+
+.plan-result {
+  border-color: var(--accent);
+}
+
+.budget-warning {
+  margin-top: 16px;
+  padding: 13px 15px;
+
+  border-radius: 10px;
+  background: rgba(210, 75, 75, 0.1);
+
+  color: #c54e4e;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.comparison-title {
+  margin: 25px 0 12px;
+
+  font-size: 15px;
+  font-weight: 700;
+}
+
+/* 16. SPENDING ALLOCATIONS */
+
+.spending-stats {
+  margin-bottom: 20px;
+}
+
+.allocation-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+
+  gap: 20px;
+  margin-top: 20px;
+}
+
+.allocation-card {
+  min-width: 0;
+  padding: 20px;
+
+  border: 1px solid var(--border);
+  border-radius: 14px;
+
+  background: var(--panel);
+}
+
+.allocation-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.allocation-top h3 {
+  margin: 0 0 5px;
+  font-size: 16px;
+}
+
+.allocation-top p {
+  margin: 0;
+  font-size: 12px;
+}
+
+.allocation-status {
+  padding: 6px 10px;
+
+  border-radius: 30px;
+  background: rgba(20, 135, 120, 0.12);
+
+  color: #168877;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.allocation-status.over {
+  background: rgba(212, 86, 86, 0.12);
+  color: #d45656;
+}
+
+.allocation-amounts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.allocation-amounts > div {
+  min-width: 0;
+}
+
+.allocation-amounts span {
+  display: block;
+  margin-bottom: 7px;
+
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.allocation-amounts strong {
+  display: block;
+
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.allocation-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+
+  gap: 8px;
+  margin-top: 10px;
+
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* 17. MODALS AND FORMS */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+
+  display: grid;
+  place-items: center;
+
+  padding: 16px;
+  background: #102a3a88;
+}
+
+.modal {
+  width: min(100%, 465px);
+  max-height: 95vh;
+  max-height: 95dvh;
+
+  overflow: auto;
+  padding: 24px;
+
+  border-radius: 17px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+
+  margin-bottom: 19px;
+}
+
+.modal-head h2 {
+  margin: 0;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.field[hidden] {
+  display: none !important;
+}
+
+.field label {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.field input,
+.field select {
+  width: 100%;
+  padding: 12px;
+
+  border: 1px solid var(--border);
+  border-radius: 9px;
+
+  background: var(--bg);
+  color: var(--text);
+}
+
+.field select {
+  cursor: pointer;
+}
+
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+
+  margin-top: 20px;
+}
+
+.hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* 18. FOOTER */
+
+footer {
+  padding: 22px 0;
+
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+/* 19. AUTHENTICATION */
+
+body.auth-pending .shell,
+body.auth-locked .shell {
+  display: none !important;
+}
+
+body.authenticated .auth-screen {
+  display: none !important;
+}
+
+.auth-screen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: 24px;
+
+  background: var(--bg);
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 430px;
+  padding: 36px;
+
+  border: 1px solid var(--border);
+  border-radius: 20px;
+
+  background: var(--panel);
+  box-shadow: 0 14px 45px rgba(16, 39, 51, 0.07);
+}
+
+.auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+
+  margin-bottom: 36px;
+}
+
+.auth-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  flex: 0 0 54px;
+  width: 54px;
+  height: 54px;
+
+  border-radius: 15px;
+  background: #127b70;
+  color: #ffffff;
+
+  font-size: 30px;
+}
+
+.auth-brand h1 {
+  margin: 0;
+
+  font-size: 25px;
+  font-weight: 800;
+}
+
+.auth-brand p {
+  margin: 4px 0 0;
+
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.auth-card h2 {
+  margin: 0 0 8px;
+  font-size: 22px;
+}
+
+.auth-subtitle {
+  margin-bottom: 27px;
+
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.auth-card .field {
+  margin-bottom: 17px;
+}
+
+.auth-card .field label {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.auth-card .field input {
+  padding: 13px 14px;
+  background: var(--panel);
+}
+
+.auth-submit {
+  width: 100%;
+  margin-top: 8px;
+  padding: 13px 18px;
+}
+
+.auth-submit:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.auth-message {
+  min-height: 20px;
+  margin: 10px 0;
+
+  color: #168877;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.auth-message.auth-error {
+  color: #d45656;
+}
+
+.auth-switch {
+  margin: 24px 0 0;
+
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+
+.auth-switch button {
+  margin-left: 4px;
+  padding: 0;
+
+  border: 0;
+  background: transparent;
+
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+/* 20. CLOUD STATUS */
+
+.cloud-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.cloud-status {
+  color: #168877;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cloud-status.sync-error {
+  color: #d45656;
+}
+
+/* 21. STARTUP LOADING SCREEN */
+
+.startup-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  background: var(--bg);
+}
+
+.startup-content {
+  padding: 24px;
+  text-align: center;
+}
+
+.startup-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 68px;
+  height: 68px;
+  margin: 0 auto 18px;
+
+  border-radius: 18px;
+  background: #127b70;
+  color: #ffffff;
+
+  font-size: 38px;
+}
+
+.startup-content h2 {
+  margin: 0 0 8px;
+  font-size: 26px;
+}
+
+.startup-content p {
+  margin: 0 0 24px;
+
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.startup-spinner {
+  width: 32px;
+  height: 32px;
+  margin: 0 auto;
+
+  border: 3px solid rgba(18, 123, 112, 0.15);
+  border-top-color: #127b70;
+  border-radius: 50%;
+
+  animation: startup-spin 0.8s linear infinite;
+}
+
+@keyframes startup-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 22. TABLET LAYOUT */
+
+@media (max-width: 1050px) {
+  .sidebar {
+    width: 215px;
+  }
+
+  .content {
+    padding: 26px;
+  }
+
+  .topbar {
+    padding: 0 26px;
+  }
+
+  .cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 23. ALLOCATION RESPONSIVENESS */
+
+@media (max-width: 900px) {
+  .allocation-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 24. MOBILE LAYOUT */
+
+@media (max-width: 700px) {
+  :root {
+    --card-gap: 12px;
+  }
+
+  .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+
+    z-index: 8;
+    width: 249px;
+
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+
+    box-shadow: 0 0 50px #0002;
+  }
+
+  .sidebar.open {
+    transform: translateX(0);
+  }
+
+  .menu {
+    display: inline-flex;
+  }
+
+  .topbar {
+    height: 61px;
+    padding: 0 16px;
+  }
+
+  .content {
+    padding: 22px 15px;
+  }
+
+  .heading {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 17px;
+  }
+
+  .heading h1 {
+    font-size: 26px;
+  }
+
+  .heading-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .heading-actions .primary {
+    flex: 1;
+  }
+
+  .month-label {
+    font-size: 12px;
+  }
+
+  .month-label input {
+    width: 143px;
+  }
+
+  .cards {
+    margin-bottom: 18px;
+  }
+
+  .stat {
+    min-height: 139px;
+    padding: 15px;
+  }
+
+  .stat-value {
+    font-size: 19px;
+  }
+
+  .stat-foot {
+    font-size: 10px;
+  }
+
+  .panel {
+    padding: 16px;
+  }
+
+  #app > .panel + .panel {
+    margin-top: 18px;
+  }
+
+  .panel-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .panel-head .secondary {
+    width: 100%;
+  }
+
+  .dashboard-grid {
+    gap: 16px;
+  }
+
+  .history-row {
+    align-items: flex-start;
+  }
+
+  .table-wrap .data {
+    min-width: 560px;
+  }
+
+  .data th,
+  .data td {
+    padding: 10px 7px;
+    font-size: 12px;
+  }
+
+  .crumb {
+    font-size: 11px;
+  }
+
+  .planning-total,
+  .balance-row {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .planning-total strong,
+  .balance-row b {
+    overflow-wrap: anywhere;
+  }
+
+  .allocation-grid {
+    gap: 12px;
+  }
+
+  .auth-screen {
+    padding: 15px;
+  }
+
+  .auth-card {
+    padding: 26px 22px;
+  }
+
+  .cloud-toolbar {
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .logout-btn {
+    padding: 8px 11px;
+  }
+}
+
+/* 25. SMALL MOBILE DEVICES */
+
+@media (max-width: 600px) {
+  .allocation-card {
+    padding: 15px;
+  }
+
+  .allocation-amounts {
+    gap: 8px;
+  }
+
+  .allocation-amounts strong {
+    font-size: 12px;
+  }
+
+  .allocation-top h3 {
+    font-size: 15px;
+  }
+
+  .allocation-status {
+    font-size: 10px;
+  }
+
+  .allocation-bottom {
+    line-height: 1.5;
+  }
+}
+
+/* =========================================
+   PENVORIA - iOS MOBILE APP NAVIGATION
+   ========================================= */
+
+/* Hidden on desktop */
+.mobile-bottom-nav {
+  display: none;
+}
+
+/* Mobile phone layout */
+@media (max-width: 700px) {
+  /* Hide the old hamburger navigation */
+  #menuBtn {
+    display: none;
+  }
+
+  /* Make header fit iPhone screens */
+  .topbar {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+    gap: 10px;
+  }
+
+  .crumb {
+    min-width: 0;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .top-actions {
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .logout-btn {
+    padding: 8px 10px;
+    font-size: 11px;
+  }
+
+  /* Leave space for bottom navigation */
+  .content {
+    padding-left: max(15px, env(safe-area-inset-left));
+    padding-right: max(15px, env(safe-area-inset-right));
+
+    padding-bottom: calc(110px + env(safe-area-inset-bottom));
+  }
+
+  /* Fixed bottom tab bar */
+  .mobile-bottom-nav {
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+
+    z-index: 9;
+
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: start;
+
+    min-height: 66px;
+
+    padding-top: 8px;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+
+    padding-left: max(6px, env(safe-area-inset-left));
+    padding-right: max(6px, env(safe-area-inset-right));
+
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+
+    box-shadow: 0 -5px 24px rgba(16, 39, 51, 0.06);
+  }
+
+  /* Bottom navigation buttons */
+  .mobile-nav-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+
+    min-width: 0;
+    min-height: 48px;
+    gap: 4px;
+
+    padding: 4px 2px;
+
+    border: 0;
+    border-radius: 10px;
+
+    background: transparent;
+    color: var(--muted);
+
+    font-size: 10px;
+    font-weight: 600;
+
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  .mobile-nav-item svg {
+    display: block;
+    width: 21px;
+    height: 21px;
+
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .mobile-nav-item span {
+    white-space: nowrap;
+  }
+
+  /* Selected page */
+  .mobile-nav-item.active {
+    color: var(--accent);
+    background: var(--accent2);
+    font-weight: 700;
+  }
+
+  /* Touch and keyboard accessibility */
+  .mobile-nav-item:active {
+    opacity: 0.7;
+  }
+
+  .mobile-nav-item:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  /* Hide navigation during login and loading */
+  body.auth-pending .mobile-bottom-nav,
+  body.auth-locked .mobile-bottom-nav {
+    display: none !important;
+  }
+
+  /* Dark mode enhancement */
+  body.dark .mobile-bottom-nav {
+    box-shadow: 0 -5px 24px rgba(0, 0, 0, 0.15);
+  }
+}
+
+/* ==========================================
+   PENVORIA - iOS MODAL
+   Clean, keyboard-aware mobile form
+   ========================================== */
+
+@media (max-width: 700px) {
+  /* Prevent background scrolling */
+  body.modal-open {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  /* Modal overlay */
+  #overlay {
+    position: fixed;
+    z-index: 100;
+
+    top: var(--modal-visual-top, 0px);
+    left: 0;
+    right: 0;
+    bottom: auto;
+
+    width: 100%;
+    height: var(--modal-visual-height, 100dvh);
+
+    display: flex;
+    justify-content: center;
+    align-items: flex-end;
+
+    padding: 0;
+    margin: 0;
+
+    overflow: hidden;
+    overscroll-behavior: contain;
+
+    background: rgba(8, 22, 32, 0.65);
+  }
+
+  /* Single scrolling container */
+  #overlay .modal {
+    display: block;
+    flex: 0 1 auto;
+
+    width: 100%;
+    max-width: 500px;
+    min-width: 0;
+
+    height: auto;
+    max-height: calc(100% - 8px);
+
+    margin: 0;
+    padding: 16px 16px max(12px, env(safe-area-inset-bottom));
+
+    background: var(--panel);
+    color: var(--text);
+
+    border-radius: 20px 20px 0 0;
+
+    overflow-x: hidden;
+    overflow-y: auto;
+
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+
+    /* Hide visual scrollbar */
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  #overlay .modal::-webkit-scrollbar {
+    display: none;
+    width: 0;
+  }
+
+  /* Modal heading */
+  #overlay .modal-head {
+    position: static;
+
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+
+    margin: 0 0 12px;
+    padding: 0;
+
+    background: var(--panel);
+  }
+
+  #overlay .modal-head h2 {
+    margin: 0;
+
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1.3;
+  }
+
+  #overlay #closeModal {
+    flex-shrink: 0;
+    width: 36px;
+    height: 36px;
+  }
+
+  /* Form layout */
+  #entryForm {
+    display: block;
+
+    width: 100%;
+    height: auto;
+    min-width: 0;
+
+    overflow: visible;
+  }
+
+  /* No nested field scrolling */
+  #formFields {
+    display: block;
+
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+
+    height: auto;
+    min-height: 0;
+
+    margin: 0;
+    padding: 0;
+
+    overflow: visible !important;
+  }
+
+  /* Compact fields */
+  #formFields .field {
+    display: grid;
+    gap: 5px;
+
+    width: 100%;
+    min-width: 0;
+
+    margin: 0 0 11px;
+    padding: 0;
+  }
+
+  #formFields .field label {
+    display: block;
+
+    width: 100%;
+    margin: 0;
+
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  /* Inputs */
+  #formFields input,
+  #formFields select,
+  #formFields textarea {
+    display: block;
+
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+
+    min-height: 44px;
+    margin: 0;
+    padding: 9px 12px;
+
+    font-size: 16px !important;
+    line-height: 1.35;
+
+    box-sizing: border-box;
+
+    border: 1px solid var(--border);
+    border-radius: 10px;
+
+    background: var(--bg);
+    color: var(--text);
+
+    transform: none !important;
+  }
+
+  #formFields input[type="date"] {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* Form buttons */
+  #overlay .modal-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+
+    display: flex;
+    gap: 10px;
+
+    width: 100%;
+    margin: 8px 0 0;
+    padding: 10px 0 0;
+
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+  }
+
+  #overlay .modal-actions button {
+    flex: 1;
+
+    min-width: 0;
+    min-height: 44px;
+
+    padding: 9px 12px;
+
+    font-size: 14px;
+    font-weight: 700;
+  }
+}
+
+/* =========================================
+   MOBILE NAVIGATION VISIBILITY
+   ========================================= */
+
+@media (max-width: 700px) {
+  /* Hide navigation only while the modal is visible */
+  body:has(#overlay:not(.hidden)) .mobile-bottom-nav {
+    visibility: hidden;
+  }
+
+  /* Restore navigation immediately after closing */
+  body:has(#overlay.hidden) .mobile-bottom-nav {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* ==========================================
+   PENVORIA - BACKUP BUTTON
+   ========================================== */
+
+.backup-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  padding: 8px 14px;
+
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* ==========================================
+   CATEGORY ALLOCATION WARNINGS
+   ========================================== */
+
+.allocation-status.approaching {
+  background: rgba(217, 154, 50, 0.14);
+  color: #b77b1f;
+}
+
+.allocation-inline-alert {
+  margin: 13px 0 0;
+  padding: 10px 12px;
+
+  border-radius: 9px;
+
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.allocation-inline-alert.approaching {
+  background: rgba(217, 154, 50, 0.12);
+  color: #b77b1f;
+}
+
+.allocation-inline-alert.critical {
+  background: rgba(212, 98, 98, 0.12);
+  color: var(--danger);
+}
+
+body.dark .allocation-status.approaching,
+body.dark .allocation-inline-alert.approaching {
+  color: #f0bb64;
+}
+
+/* ==========================================
+   PENVORIA - STABLE iPHONE PWA NAVIGATION
+   Scroll content separately from bottom nav
+   ========================================== */
+
+@media (max-width: 700px) and (display-mode: standalone) {
+  /* Stop the page itself from scrolling */
+  html:has(body.authenticated) {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  body.authenticated {
+    display: flex;
+    flex-direction: column;
+
+    width: 100%;
+    height: 100dvh;
+    min-height: 0;
+
+    overflow: hidden;
+  }
+
+  /* App shell fills space above navigation */
+  body.authenticated .shell {
+    flex: 1 1 auto;
+
+    height: auto;
+    min-height: 0;
+
+    overflow: hidden;
+  }
+
+  /* Only the main content scrolls */
+  body.authenticated .main {
+    flex: 1 1 auto;
+
+    height: 100%;
+    min-height: 0;
+
+    overflow-x: hidden;
+    overflow-y: auto;
+
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+  }
+
+  /* Navigation is no longer fixed to viewport */
+  body.authenticated .mobile-bottom-nav {
+    position: relative;
+
+    top: auto;
+    bottom: auto;
+    left: auto;
+    right: auto;
+
+    flex: 0 0 auto;
+    width: 100%;
+
+    transform: none;
+    -webkit-transform: none;
+  }
+
+  /* Navbar no longer overlaps page content */
+  body.authenticated .content {
+    padding-bottom: 20px;
+  }
+}
+
+/* ==========================================
+   PENVORIA - iPHONE MODAL SCROLL LOCK
+   ========================================== */
+
+@media (max-width: 700px) and (display-mode: standalone) {
+  /* Lock background while entry form is open */
+  body.authenticated.modal-open .main {
+    overflow-x: hidden !important;
+    overflow-y: hidden !important;
+
+    overscroll-behavior: none;
+    -webkit-overflow-scrolling: auto;
+
+    touch-action: none;
+  }
+
+  /* Keep the app shell from scrolling */
+  body.authenticated.modal-open .shell {
+    overflow: hidden;
+  }
+
+  /* Hide bottom navigation while editing */
+  body.authenticated.modal-open .mobile-bottom-nav {
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+
+  /* Stop scroll gestures escaping the overlay */
+  body.authenticated.modal-open #overlay {
+    overscroll-behavior: none;
+  }
+
+  /* Form remains independently scrollable */
+  body.authenticated.modal-open #overlay .modal {
+    overflow-x: hidden;
+    overflow-y: auto;
+
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+  }
+}
+
+/* ==========================================
+   PENVORIA - iOS MODAL SCROLL GUARD
+   ========================================== */
+
+@media (max-width: 700px) and (display-mode: standalone) {
+  html.entry-scroll-locked,
+  html.entry-scroll-locked body {
+    overflow: hidden !important;
+    overscroll-behavior: none;
+  }
+
+  /* Lock only the background scroll container */
+  html.entry-scroll-locked .main {
+    overflow: hidden !important;
+    overscroll-behavior: none;
+    touch-action: none;
+  }
+
+  /* Prevent scroll chaining behind the form */
+  html.entry-scroll-locked #overlay {
+    overscroll-behavior: none;
+  }
+
+  /* Keep the entry form independently scrollable */
+  html.entry-scroll-locked #overlay .modal {
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+  }
+
+  /* Do not expose navigation during editing */
+  html.entry-scroll-locked .mobile-bottom-nav {
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+}
+
+/* Five equally sized iPhone navigation tabs */
+@media (max-width: 700px) {
+  .mobile-bottom-nav {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+
+  .mobile-nav-item {
+    font-size: 9px;
+  }
+}
+
+
+/* iPhone tab-bar stability and compact secondary navigation */
+@media (max-width: 700px) {
+  .mobile-bottom-nav {
+    isolation: isolate;
+  }
+  .mobile-more-menu[hidden] { display: none !important; }
+  .mobile-more-menu {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: max(8px, env(safe-area-inset-right));
+    left: auto;
+    z-index: 11;
+    display: grid;
+    width: min(260px, calc(100vw - 24px));
+    gap: 4px;
+    padding: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    box-shadow: 0 10px 28px rgba(0,0,0,.18);
+  }
+  .mobile-more-menu button {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    text-align: left;
+    border: none;
+    border-radius: 9px;
+    padding: 10px 13px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mobile-more-menu button.active {
+    color: var(--accent);
+    background: var(--accent2);
+  }
+  .mobile-more-menu button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+}
+@media (max-width: 700px) and (display-mode: standalone) {
+  /* 100svh avoids WebKit dynamic toolbar/visual viewport height shifts. */
+  html:has(body.authenticated) {
+    width: 100%;
+    height: 100%;
+    overscroll-behavior: none;
+  }
+  body.authenticated {
+    height: 100svh;
+    max-height: 100svh;
+    overscroll-behavior: none;
+  }
+  body.authenticated .shell {
+    min-height: 0;
+  }
+  body.authenticated .main {
+    overscroll-behavior-y: none;
+  }
+  body.authenticated .mobile-bottom-nav {
+    flex-shrink: 0;
+    bottom: auto;
+    margin-top: auto;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+}
+``````
+
+### `sw.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/sw.js)
+
+``````javascript
+"use strict";
+
+// Change this value for each future PWA release.
+const CACHE_NAME = "penvoria-shell-beta-mobile-nav-01";
+const CACHE_PREFIX = "penvoria-shell-";
+
+const OFFLINE_URL = new URL("./offline.html", self.registration.scope).href;
+
+// Only public, same-origin application files.
+// Never cache Supabase responses or financial data.
+const STATIC_FILES = new Set([
+  "theme.js",
+  "style.css",
+  "features.css",
+  "recurring.css",
+  "bills-calendar.css",
+  "savings-goals.css",
+  "spending-insights.css",
+  "config.js",
+  "app.js",
+  "features.js",
+  "recurring.js",
+  "bills-calendar.js",
+  "bills-calendar-ui.js",
+  "savings-goals-model.js",
+  "savings-goals.js",
+  "mobile-more-nav.js",
+  "spending-insights-model.js",
+  "spending-insights-ui.js",
+  "recurring-groups.js",
+  "upcoming-bills.js",
+  "cloud.js",
+  "conflict-recovery.js",
+  "export.js",
+  "report-range.js",
+  "pwa.js",
+  "favicon.svg",
+  "manifest.webmanifest",
+  "icon-192.png",
+  "icon-512.png",
+  "apple-touch-icon.png",
+  "modal-scroll-lock.js",
+  "month-delete-safety.js",
+  "history-month-delete.js",
+  "cloud-refresh.js",
+  "entry-date-picker.js",
+  "entry-date-picker.css",
+  "budget-month-picker.js",
+  "budget-month-picker.css",
+]);
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+
+      await cache.add(OFFLINE_URL);
+
+      // Wait for user approval before activating updates.
+    })(),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    (async () => {
+      const names = await caches.keys();
+
+      await Promise.all(
+        names
+          .filter(
+            (name) => name.startsWith(CACHE_PREFIX) && name !== CACHE_NAME,
+          )
+          .map((name) => caches.delete(name)),
+      );
+
+      await self.clients.claim();
+    })(),
+  );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "PENVORIA_APPLY_UPDATE") {
+    void self.skipWaiting();
+  }
+});
+
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+
+  if (request.method !== "GET") return;
+
+  const url = new URL(request.url);
+
+  // No third-party or Supabase request interception.
+  if (url.origin !== self.location.origin) {
+    return;
+  }
+
+  // Navigation requires network access.
+  // Offline navigation shows an explanatory page.
+  if (request.mode === "navigate") {
+    event.respondWith(
+      (async () => {
+        try {
+          return await fetch(request);
+        } catch {
+          const offline = await caches.match(OFFLINE_URL);
+
+          return (
+            offline ||
+            new Response("Penvoria is offline", {
+              status: 503,
+              headers: {
+                "Content-Type": "text/plain; charset=utf-8",
+              },
+            })
+          );
+        }
+      })(),
+    );
+
+    return;
+  }
+
+  // Cache only known public static assets.
+  const scopePath = new URL(self.registration.scope).pathname;
+
+  if (!url.pathname.startsWith(scopePath)) {
+    return;
+  }
+
+  const relative = url.pathname.slice(scopePath.length);
+
+  if (!STATIC_FILES.has(relative)) {
+    return;
+  }
+
+  event.respondWith(
+    (async () => {
+      try {
+        const response = await fetch(request);
+
+        if (response.ok && response.type === "basic") {
+          const cache = await caches.open(CACHE_NAME);
+
+          await cache.put(request, response.clone());
+        }
+
+        return response;
+      } catch {
+        return (await caches.match(request)) || Response.error();
+      }
+    })(),
+  );
+});
+``````
+
