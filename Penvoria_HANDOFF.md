@@ -15240,3 +15240,575 @@ test("themed budget month selector retains the existing app month-change handler
 });
 ``````
 
+### `tests/savings-goals-linked.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/savings-goals-linked.test.cjs)
+
+``````javascript
+"use strict";
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const fs=require("node:fs");
+const path=require("node:path");
+const {collectGoals,linkedTransactions,goalProgress}=require("../savings-goals-model.js");
+
+const sample=()=>({
+ "2026-10":{goals:[{id:"trip",title:"Sri Lanka Trip",target:18000,archived:true}],savings:[{id:"a",goalId:"trip",title:"Bank transfer",amount:5000,transferred:4000,date:"2026-10-09"}]},
+ "2026-11":{savings:[{id:"b",goalId:"trip",title:"November plan",amount:3000,transferred:0,date:"2026-11-10"},{id:"c",goalId:"other",transferred:100}]},
+ "2026-12":{savings:[{id:"d",goalId:"trip",title:"Final",amount:2500,transferred:2200,date:"2026-12-01"}]}
+});
+
+test("linked entries display all saved records including planned-only entries",()=>{
+ const data=sample(),goal=collectGoals(data)[0],before=JSON.stringify(data);
+ const rows=linkedTransactions(goal,data);
+ assert.equal(rows.length,3);
+ assert.deepEqual(rows.map(x=>x.id),["d","b","a"]);
+ assert.equal(rows.find(x=>x.id==="b").transferred,0);
+ assert.equal(rows.find(x=>x.id==="a").planned,5000);
+ assert.equal(goalProgress(goal,data).transferred,6200);
+ assert.equal(JSON.stringify(data),before);
+});
+test("unrelated transactions and invalid entries are ignored",()=>{
+ const data=sample();
+ data["2026-11"].savings.push(null,{goalId:"trip",title:"Bad date",transferred:"bad",date:"2026-11-31"});
+ const rows=linkedTransactions(collectGoals(data)[0],data);
+ assert.equal(rows.length,4);
+ assert.equal(rows.find(x=>x.title==="Bad date").date,null);
+ assert.equal(rows.find(x=>x.title==="Bad date").transferred,0);
+ assert.equal(rows.some(x=>x.id==="c"),false);
+});
+test("deleted goal is hidden normally but retained for restoration and history",()=>{
+ const data=sample();
+ data["2026-10"].goals[0].deleted=true;
+ assert.equal(collectGoals(data).length,0);
+ const restored=collectGoals(data,null,true);
+ assert.equal(restored.length,1);
+ assert.equal(restored[0].archived,true);
+ assert.equal(linkedTransactions(restored[0],data).length,3);
+ assert.equal(data["2026-12"].savings[0].goalId,"trip");
+ data["2026-10"].goals[0].deleted=false;
+ assert.equal(collectGoals(data).length,1);
+});
+test("UI provides recoverable deletion and keeps existing savings goal links editable",()=>{
+ const source=fs.readFileSync(path.join(__dirname,"../savings-goals.js"),"utf8");
+ assert.match(source,/data-pg-delete/);
+ assert.match(source,/data-pg-undelete/);
+ assert.match(source,/linkedTransactions\(g,state\.months/);
+ assert.match(source,/item\.deleted=deleting/);
+ assert.match(source,/list\(true\)\.find\(x=>x\.id===id\)/);
+ assert.match(source,/entryId&&state\.months/);
+});
+``````
+
+### `tests/savings-goals.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/savings-goals.test.cjs)
+
+``````javascript
+"use strict";
+(function goalTests(){
+ const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+ const {collectGoals,goalProgress,validDate}=require("../savings-goals-model.js");
+ const source=()=>({
+  "2026-11":{goals:[{id:"g",title:"Travel",target:1000}],savings:[{goalId:"g",amount:250,transferred:50}]},
+  "2026-12":{savings:[{goalId:"g",amount:100,transferred:100},{goalId:"other",transferred:75}]}
+ });
+ test("goals persist across months without reclassification",()=>{
+  const result=collectGoals(source());assert.equal(result.length,1);
+  assert.equal(result[0].ownerMonth,"2026-11");
+  assert.equal(collectGoals(source(),"2026-10").length,0);
+ });
+ test("only linked actual transfers are counted, not planned savings",()=>{
+  const data=source(),g=collectGoals(data)[0];
+  assert.deepEqual(goalProgress(g,data),{transferred:150,remaining:850,percent:15,count:2});
+ });
+ test("archiving preserves linked savings and overfunding caps percent",()=>{
+  const data=source();data["2026-11"].goals[0].archived=true;
+  data["2026-12"].savings.push({goalId:"g",transferred:900});
+  const g=collectGoals(data)[0];
+  assert.equal(g.archived,true);assert.equal(goalProgress(g,data).transferred,1050);
+  assert.equal(goalProgress(g,data).percent,100);
+  assert.equal(goalProgress(g,data).remaining,0);
+ });
+ test("date validation includes leap years",()=>{
+  assert.equal(validDate("2028-02-29"),true);
+  assert.equal(validDate("2026-02-29"),false);
+ });
+ test("monthly save, refresh and modal preserve goal identifiers",()=>{
+  const root=path.join(__dirname,"..");
+  for(const p of ["app.js","cloud.js","cloud-refresh.js"]){
+   const src=fs.readFileSync(path.join(root,p),"utf8");
+   assert.ok(src.includes("goals"));
+  }
+  const app=fs.readFileSync(path.join(root,"app.js"),"utf8");
+  const ui=fs.readFileSync(path.join(root,"savings-goals.js"),"utf8");
+  assert.match(app,/record\.goalId = goalId/);
+  assert.match(app,/validLink\(goalId, month, id\)/);
+  assert.match(ui,/g\.archived/);
+  assert.match(ui,/queueSave\(key,state\.months\[key\]\)/);
+ });
+})();
+``````
+
+### `tests/spending-insights.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/spending-insights.test.cjs)
+
+``````javascript
+"use strict";
+(function insightTests(){
+ const test=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
+ const {monthSpending,comparison,trend,shiftMonth}=require("../spending-insights-model.js");
+ const months={
+  "2026-10":{expenses:[{category:"Groceries",amount:100,date:"2026-10-05"}]},
+  "2026-11":{needs:[{category:"Groceries",amount:120}],
+   expenses:[
+    {category:"Groceries",amount:90.11,date:"2026-11-10"},
+    {category:"Groceries",amount:70.22,date:"2026-11-10"},
+    {category:"Other / Custom",customCategory:"Books",amount:20,date:"2026-11-11"}
+   ]}
+ };
+ test("month calculations sum currency accurately and group categories",()=>{
+  const r=monthSpending(months["2026-11"],"2026-11");
+  assert.equal(r.total,180.33);
+  assert.equal(r.count,3);
+  assert.equal(r.categories[0].name,"Groceries");
+  assert.equal(r.categories[0].overBudget,true);
+  assert.equal(r.days[0].amount,160.33);
+ });
+ test("comparison uses previous month and calculates month-on-month delta",()=>{
+  const r=comparison(months,"2026-11");
+  assert.equal(r.hasPrevious,true);
+  assert.equal(r.previous.total,100);
+  assert.equal(r.difference,80.33);
+  assert.equal(r.percentChange,80.33);
+ });
+ test("zero previous spending does not claim an infinite percentage",()=>{
+  const r=comparison({"2026-10":{expenses:[]},"2026-11":months["2026-11"]},"2026-11");
+  assert.equal(r.percentChange,null);
+ });
+ test("last six months span year boundaries",()=>{
+  assert.equal(shiftMonth("2027-01",-1),"2026-12");
+  const series=trend(months,"2027-01",6);
+  assert.equal(series.length,6);
+  assert.equal(series.at(-1).month,"2027-01");
+  assert.equal(series[3].month,"2026-11");
+ });
+ test("no mutation or automatic spending records",()=>{
+  const before=JSON.stringify(months);
+  monthSpending(months["2026-11"],"2026-11");
+  comparison(months,"2026-11");trend(months,"2026-11");
+  assert.equal(JSON.stringify(months),before);
+ });
+ test("invalid amounts and dates are safely ignored or excluded from daily totals",()=>{
+  const r=monthSpending({expenses:[
+    {category:"Other",amount:-1,date:"2026-11-02"},
+    {category:"Other",amount:"oops",date:"2026-11-03"},
+    {category:"Other",amount:20,date:"2026-10-10"}]},"2026-11");
+  assert.equal(r.total,20);assert.equal(r.days.length,0);
+ });
+ test("Spending insights hooks into the existing rendering system with no cloud writes",()=>{
+  const root=path.join(__dirname,"..");
+  const ui=fs.readFileSync(path.join(root,"spending-insights-ui.js"),"utf8");
+  const index=fs.readFileSync(path.join(root,"index.html"),"utf8");
+  const sw=fs.readFileSync(path.join(root,"sw.js"),"utf8");
+  assert.match(ui,/oldRender|const old=render/);
+  assert.match(ui,/data-si-open/);
+  assert.doesNotMatch(ui,/queueSave\(|\.insert\(|\.update\(/);
+  for(const file of ["spending-insights-ui.js","spending-insights-model.js","spending-insights.css"]){
+   assert.ok(index.includes(file));assert.ok(sw.includes(file));
+  }
+ });
+})();
+``````
+
+### `tests/upcoming-bills.test.cjs`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/tests/upcoming-bills.test.cjs)
+
+``````javascript
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { dueDateFor, getSchedule, linkedPayments } = require("../upcoming-bills.js");
+
+const bill = (changes = {}) => ({
+  id: "bill-one", entry_type: "expenses", active: true,
+  title: "Internet", amount: 250, day_of_month: 31,
+  start_month: "2026-01-01", ...changes,
+});
+
+test("due dates clamp to month end including leap years", () => {
+  assert.equal(dueDateFor("2026-02", 31), "2026-02-28");
+  assert.equal(dueDateFor("2028-02", 31), "2028-02-29");
+  assert.equal(dueDateFor("2026-04", 31), "2026-04-30");
+  assert.equal(dueDateFor("2026-11", 0), null);
+  assert.equal(dueDateFor("2026-13", 1), null);
+});
+
+test("only active, started bill templates appear", () => {
+  const result = getSchedule([
+    bill(), bill({ id: "paused", active: false }),
+    bill({ id: "future", start_month: "2026-12-01" }),
+    bill({ id: "income", entry_type: "income" }),
+    bill({ id: "needs", entry_type: "needs" }),
+  ], "2026-11", "2026-11-08");
+  assert.equal(result.count, 1);
+  assert.equal(result.bills[0].id, "bill-one");
+  assert.equal(result.total, 250);
+});
+
+test("bills sort by date and sum amounts in cents", () => {
+  const result = getSchedule([
+    bill({ id: "late", day_of_month: 30, amount: 1.1 }),
+    bill({ id: "early", day_of_month: 2, amount: 2.2 }),
+    bill({ id: "middle", day_of_month: 12, amount: 3.3 }),
+  ], "2026-11", "2026-11-08");
+  assert.deepEqual(result.bills.map(b => b.id), ["early", "middle", "late"]);
+  assert.equal(result.total, 6.6);
+});
+
+test("timing labels never claim actual payment status", () => {
+  const result = getSchedule([
+    bill({ id: "past", day_of_month: 2 }),
+    bill({ id: "today", day_of_month: 8 }),
+    bill({ id: "later", day_of_month: 15 }),
+  ], "2026-11", "2026-11-08");
+  assert.deepEqual(result.bills.map(b => b.timing),
+    ["date-passed", "due-today", "scheduled"]);
+  assert.equal(result.bills.some(b => "paid" in b || "unpaid" in b), false);
+});
+
+test("changing months does not mutate recurring templates", () => {
+  const input = [bill()];
+  const saved = JSON.stringify(input);
+  assert.equal(getSchedule(input, "2026-02", "2026-02-10").bills[0].dueDate, "2026-02-28");
+  assert.equal(getSchedule(input, "2026-03", "2026-02-10").bills[0].dueDate, "2026-03-31");
+  assert.equal(JSON.stringify(input), saved);
+});
+
+test("bad rows are ignored safely", () => {
+  const result = getSchedule([
+    bill({ amount: "oops" }), bill({ amount: -5 }),
+    bill({ day_of_month: 40 }), null,
+  ], "2026-11", "2026-11-08");
+  assert.equal(result.count, 0);
+  assert.equal(result.total, 0);
+});
+
+test("unlinked matching expense is not treated as a payment", () => {
+  const r=getSchedule([bill()],"2026-11","2026-11-08",[
+    {id:"e1",title:"Internet",amount:250,date:"2026-11-05"}
+  ]);
+  assert.equal(r.bills[0].status,"upcoming");
+  assert.equal(r.bills[0].recorded,0);
+});
+test("linked spending marks only that bill paid", () => {
+  const r=getSchedule([bill(),bill({id:"rent",title:"Rent",amount:800,day_of_month:5})],
+    "2026-11","2026-11-08",[
+      {id:"e1",recurringTemplateId:"bill-one",amount:250,date:"2026-11-06"}
+    ]);
+  assert.equal(r.bills.find(b=>b.id==="bill-one").status,"paid");
+  assert.equal(r.bills.find(b=>b.id==="rent").status,"overdue");
+});
+test("partial payments accumulate without double counting another month", () => {
+  const payments=[
+    {id:"e1",recurringTemplateId:"bill-one",amount:100,date:"2026-11-05"},
+    {id:"e2",recurringTemplateId:"bill-one",amount:150,date:"2026-11-06"},
+    {id:"e3",recurringTemplateId:"bill-one",amount:200,date:"2026-10-06"},
+  ];
+  let r=getSchedule([bill()],"2026-11","2026-11-08",payments.slice(0,1));
+  assert.equal(r.bills[0].status,"partial");
+  assert.equal(r.bills[0].remaining,150);
+  r=getSchedule([bill()],"2026-11","2026-11-08",payments);
+  assert.equal(r.bills[0].status,"paid");
+  assert.equal(r.bills[0].recorded,250);
+  assert.equal(linkedPayments(payments,"bill-one","2026-11").length,2);
+});
+test("unlinked payment keeps expense and restores remaining balance", () => {
+  const e={id:"e1",amount:250,date:"2026-11-06",recurringTemplateId:"bill-one"};
+  assert.equal(getSchedule([bill()],"2026-11","2026-11-08",[e]).bills[0].status,"paid");
+  delete e.recurringTemplateId;
+  const r=getSchedule([bill()],"2026-11","2026-11-08",[e]);
+  assert.equal(r.bills[0].status,"upcoming");
+  assert.equal(e.amount,250);
+});
+test("overpayment is paid, with no negative remaining amount", () => {
+  const r=getSchedule([bill()],"2026-11","2026-11-08",[
+    {id:"e1",amount:300,date:"2026-11-07",recurringTemplateId:"bill-one"}]);
+  assert.equal(r.bills[0].status,"paid");
+  assert.equal(r.bills[0].remaining,0);
+  assert.equal(r.bills[0].recorded,300);
+});
+test("expense form integration retains links when editing and does not auto-post", () => {
+  const fs=require("node:fs"),path=require("node:path");
+  const app=fs.readFileSync(path.join(__dirname,"..","app.js"),"utf8");
+  const rec=fs.readFileSync(path.join(__dirname,"..","recurring.js"),"utf8");
+  assert.match(rec,/openModal\("expenses",null,\{bill:/);
+  assert.match(rec,/expense\.recurringTemplateId=id/);
+  assert.match(rec,/delete expense\.recurringTemplateId/);
+  assert.match(app,/record\.recurringTemplateId = editing\.paymentBillId/);
+  assert.match(app,/record\.recurringTemplateId = list\[index\]\.recurringTemplateId/);
+});
+``````
+
+### `theme.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/theme.js)
+
+``````javascript
+"use strict";
+
+/* Penvoria v1.1 - Automatic Device Theme */
+
+(() => {
+  const KEY = "penvoria-appearance";
+  const choices = ["system", "light", "dark"];
+
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+
+  function readPreference() {
+    try {
+      const saved = localStorage.getItem(KEY);
+
+      return choices.includes(saved) ? saved : "system";
+    } catch {
+      return "system";
+    }
+  }
+
+  let preference = readPreference();
+
+  let cycleOrder = media.matches
+    ? ["system", "light", "dark"]
+    : ["system", "dark", "light"];
+
+  function isDark() {
+    return preference === "dark" || (preference === "system" && media.matches);
+  }
+
+  function applyTheme() {
+    const dark = isDark();
+
+    // Apply early to HTML and later to BODY.
+    document.documentElement.classList.toggle("dark", dark);
+
+    if (document.body) {
+      document.body.classList.toggle("dark", dark);
+    }
+
+    // Match mobile browser header color.
+    document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+      meta.content = dark ? "#101c25" : "#11796f";
+    });
+
+    const button = document.getElementById("themeBtn");
+
+    if (button) {
+      const label =
+        preference === "system"
+          ? "Auto"
+          : preference === "light"
+            ? "Light"
+            : "Dark";
+
+      // SVG icons work without special device fonts.
+      const icons = {
+        system: `
+          <rect x="3" y="4"
+                width="18" height="14" rx="2" />
+          <path d="M8 21h8M12 18v3" />
+        `,
+
+        light: `
+          <circle cx="12" cy="12" r="4" />
+          <path d="
+            M12 2v2
+            M12 20v2
+            M4.93 4.93l1.42 1.42
+            M17.65 17.65l1.42 1.42
+            M2 12h2
+            M20 12h2
+            M4.93 19.07l1.42-1.42
+            M17.65 6.35l1.42-1.42
+          " />
+        `,
+
+        dark: `
+          <path d="
+            M20.985 12.486
+            A9 9 0 0 1 11.514 3.015
+            A9 9 0 1 0 20.985 12.486Z
+          " />
+        `,
+      };
+
+      button.innerHTML = `
+        <svg
+          width="21"
+          height="21"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          ${icons[preference]}
+        </svg>
+      `;
+
+      button.setAttribute(
+        "aria-label",
+        "Appearance: " + label + ". Click to change.",
+      );
+
+      button.title = "Appearance: " + label + " (click to change)";
+    }
+  }
+
+  function setPreference(value) {
+    if (!choices.includes(value)) return;
+
+    preference = value;
+
+    try {
+      localStorage.setItem(KEY, value);
+    } catch (error) {
+      console.warn("Appearance preference not saved:", error);
+    }
+
+    applyTheme();
+  }
+
+  function attachButton() {
+    const button = document.getElementById("themeBtn");
+
+    if (!button || button.dataset.appearanceBound) {
+      return;
+    }
+
+    button.dataset.appearanceBound = "true";
+
+    button.addEventListener("click", () => {
+      // The first click changes the visible theme.
+      if (preference === "system") {
+        cycleOrder = media.matches
+          ? ["system", "light", "dark"]
+          : ["system", "dark", "light"];
+      }
+
+      const next =
+        cycleOrder[(cycleOrder.indexOf(preference) + 1) % cycleOrder.length];
+
+      setPreference(next);
+    });
+
+    applyTheme();
+  }
+
+  // Apply before the stylesheet paints.
+  applyTheme();
+
+  if (document.readyState === "loading") {
+    document.addEventListener(
+      "DOMContentLoaded",
+      () => {
+        applyTheme();
+        attachButton();
+      },
+      { once: true },
+    );
+  } else {
+    applyTheme();
+    attachButton();
+  }
+
+  // Respond to device appearance changes.
+  if (media.addEventListener) {
+    media.addEventListener("change", applyTheme);
+  } else if (media.addListener) {
+    media.addListener(applyTheme);
+  }
+
+  // Sync appearance between tabs on one origin.
+  window.addEventListener("storage", (event) => {
+    if (event.key === KEY || event.key === null) {
+      preference = readPreference();
+      applyTheme();
+    }
+  });
+
+  window.PenvoriaAppearance = {
+    setPreference,
+    getPreference: () => preference,
+  };
+})();
+``````
+
+### `upcoming-bills.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/upcoming-bills.js)
+
+``````javascript
+"use strict";
+/* Explicit payments only: no automatic transactions or cloud writes. */
+(() => {
+  function validMonth(key) {
+    return /^\d{4}-(0[1-9]|1[0-2])$/.test(String(key));
+  }
+  function localToday() {
+    const now = new Date();
+    return String(now.getFullYear()).padStart(4, "0") + "-" +
+      String(now.getMonth() + 1).padStart(2, "0") + "-" +
+      String(now.getDate()).padStart(2, "0");
+  }
+  function dueDateFor(monthKey, day) {
+    if (!validMonth(monthKey)) return null;
+    const n = Number(day);
+    if (!Number.isInteger(n) || n < 1 || n > 31) return null;
+    const last = new Date(Number(monthKey.slice(0,4)), Number(monthKey.slice(5,7)), 0).getDate();
+    return monthKey + "-" + String(Math.min(n,last)).padStart(2,"0");
+  }
+  function linkedPayments(expenses, id, month) {
+    if (!id || !validMonth(month)) return [];
+    return (Array.isArray(expenses) ? expenses : []).filter(x =>
+      x && x.recurringTemplateId === id &&
+      typeof x.date === "string" && x.date.startsWith(month + "-") &&
+      Number.isFinite(Number(x.amount)) && Number(x.amount) > 0
+    );
+  }
+  function getSchedule(templates, month, today = localToday(), expenses = []) {
+    if (!validMonth(month)) return {bills:[],count:0,total:0,recorded:0,remaining:0};
+    const bills = (Array.isArray(templates) ? templates : []).flatMap(t => {
+      if (!t || t.entry_type !== "expenses" || t.active !== true || !t.id) return [];
+      const start = String(t.start_month || "").slice(0,7);
+      if (!validMonth(start) || start > month) return [];
+      const dueDate = dueDateFor(month,t.day_of_month), amount = Number(t.amount);
+      if (!dueDate || !Number.isFinite(amount) || amount <= 0) return [];
+      const expectedCents = Math.round(amount*100);
+      const payments = linkedPayments(expenses,String(t.id),month);
+      const paidCents = payments.reduce((sum,x)=>sum+Math.round(Number(x.amount)*100),0);
+      const leftCents = Math.max(0,expectedCents-paidCents);
+      const timing = dueDate < today ? "date-passed" : dueDate === today ? "due-today" : "scheduled";
+      const status = paidCents >= expectedCents ? "paid" : paidCents > 0 ? "partial" :
+        dueDate < today ? "overdue" : dueDate === today ? "due-today" : "upcoming";
+      return [{
+        id:String(t.id),title:String(t.title||""),amount:expectedCents/100,
+        dueDate,timing,status,recorded:paidCents/100,remaining:leftCents/100,paymentCount:payments.length
+      }];
+    }).sort((a,b)=>a.dueDate.localeCompare(b.dueDate)||a.title.localeCompare(b.title)||a.id.localeCompare(b.id));
+    return {
+      bills,count:bills.length,
+      total:bills.reduce((n,b)=>n+Math.round(b.amount*100),0)/100,
+      recorded:bills.reduce((n,b)=>n+Math.round(b.recorded*100),0)/100,
+      remaining:bills.reduce((n,b)=>n+Math.round(b.remaining*100),0)/100,
+    };
+  }
+  const api={dueDateFor,localToday,linkedPayments,getSchedule};
+  if (typeof window !== "undefined") window.PenvoriaUpcomingBills=api;
+  if (typeof module !== "undefined" && module.exports) module.exports=api;
+})();
+``````
+
