@@ -2632,3 +2632,1853 @@ $("#menuBtn").onclick = () => {
 // Theme logic is managed by theme.js.
 ``````
 
+### `bills-calendar-ui.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/bills-calendar-ui.js)
+
+``````javascript
+"use strict";
+(function billsCalendarUiInit() {
+  const root = document.getElementById("app");
+  if (!root) return;
+  const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  let selectedDate = null;
+  const safe = value => escapeHtml(value == null ? "" : String(value));
+  const helpers = () => window.PenvoriaBillsCalendar;
+  const recurring = () => window.PenvoriaRecurring;
+  const scheduleFor = key => recurring()?.getMonthBillSchedule(key) || null;
+  const todayKey = () => window.PenvoriaUpcomingBills?.localToday();
+
+  function billStatus(bill) {
+    if (bill.status === "paid") return "Paid";
+    if (bill.status === "partial") {
+      return bill.timing === "date-passed" ? "Partially paid · past due" : "Partially paid";
+    }
+    if (bill.status === "overdue") return "Overdue";
+    if (bill.status === "due-today") return "Due today";
+    return "Upcoming";
+  }
+
+  function selectedDayHTML(date, model) {
+    const info = model.days.find(day => day.date === date);
+    if (!info) return "";
+    return `
+      <h3>${safe(date)} · ${info.bills.length} bill(s)</h3>
+      ${info.bills.length ? `
+        <ul class="bc-detail-list">
+          ${info.bills.map(bill => `
+            <li>
+              <div>
+                <strong>${safe(bill.title)}</strong>
+                <small>${safe(billStatus(bill))}</small>
+              </div>
+              <div class="bc-detail-values">
+                <strong>${money(bill.amount)}</strong>
+                <small>${money(bill.remaining)} remaining</small>
+              </div>
+            </li>`).join("")}
+        </ul>
+      ` : '<p class="bc-empty">No bills scheduled for this day.</p>'}
+    `;
+  }
+
+  function calendarHTML(){
+  const current = scheduleFor(month);
+  const logic = helpers();
+  if (!current || !logic) return "";
+  const model = logic.buildCalendar(month, current.bills);
+  if (!model.month) return "";
+
+  const today = todayKey();
+  if (!selectedDate?.startsWith(month + "-") ||
+      !model.days.some(day => day.date === selectedDate)) {
+    selectedDate = today?.startsWith(month + "-") ? today :
+      model.days.find(day => day.bills.length)?.date || month + "-01";
+  }
+  const paid = current.bills.filter(b => b.status === "paid").length;
+  const pending = current.bills.length - paid;
+  const blank = Array.from({length: model.offset},() =>
+    '<span class="bc-blank" aria-hidden="true"></span>').join("");
+  const legend = [
+    ["scheduled", "Scheduled"], ["paid", "Paid"],
+    ["partial", "Partially paid"], ["overdue", "Overdue"],
+  ].map(([state, label]) => `
+    <span class="bc-legend-item"><i class="bc-legend-dot bc-legend-${state}" aria-hidden="true"></i>${label}</span>
+  `).join("");
+  return `
+    <section class="bc-panel" id="billsCalendar" aria-label="Bills calendar">
+      <div class="bc-heading">
+        <div class="bc-title-area">
+          <span class="bc-eyebrow">MONTHLY SCHEDULE</span>
+          <h2>Bills calendar</h2>
+          <p class="panel-sub">Choose a date to see its bills and payments.</p>
+        </div>
+        <div class="bc-summary">
+          <span><strong>${current.count}</strong> bills</span>
+          <span><strong>${pending}</strong> remaining</span>
+          <span><strong>${paid}</strong> paid</span>
+        </div>
+      </div>
+      <div class="bc-calendar-header">
+        <h3>${safe(monthLabel(month))}</h3>
+        <small>Change months using the selector above</small>
+      </div>
+      <div class="bc-weekdays" aria-hidden="true">
+        ${DAYS.map(day => `<span>${day}</span>`).join("")}
+      </div>
+      <div class="bc-grid" role="group" aria-label="${safe(monthLabel(month))} due dates">
+        ${blank}
+        ${model.days.map(day => {
+          const isToday = day.date === today, selected = day.date === selectedDate;
+          const label = day.mark === "paid" ? "paid" :
+            day.mark === "overdue" ? "overdue" :
+            day.mark === "partial" ? "partially paid" : "scheduled";
+          const summary = day.bills.length ?
+            `${day.bills.length} bill${day.bills.length===1?"":"s"}, ${label}` : "no bills";
+          return `
+            <button type="button"
+              class="bc-day ${isToday?"bc-today":""} ${selected?"bc-selected-day":""}"
+              data-bc-date="${safe(day.date)}"
+              data-bc-mark="${safe(day.mark)}"
+              aria-pressed="${selected?"true":"false"}"
+              aria-label="${safe(day.date)}: ${safe(summary)}">
+              <span class="bc-number">${day.day}</span>
+              ${day.bills.length ? `
+                <span class="bc-day-detail">
+                  <i class="bc-marker" aria-hidden="true"></i>
+                  <span class="bc-day-count">${day.bills.length}</span>
+                </span>
+              ` : ""}
+            </button>`;
+        }).join("")}
+      </div>
+      <div class="bc-legend" aria-label="Calendar status legend">${legend}</div>
+      <div class="bc-selected" id="bc-selected" aria-live="polite">
+        ${selectedDayHTML(selectedDate,model)}
+      </div>
+      <p class="pr-note bc-footnote">
+        The calendar doesn't record payments. Paid and partial statuses reflect
+        actual linked Spending expenses.
+      </p>
+    </section>
+  `;
+}
+
+  // Preserve all earlier rendering wrappers and recurring-editor behavior.
+  const previousRender = render;
+  render = function (...args) {
+    const result = previousRender(...args);
+    if (view === "recurring") {
+      const calendar = calendarHTML();
+      if (calendar) {
+        root.querySelector(".pr-panel > .panel-head")?.insertAdjacentHTML("afterend", calendar);
+      }
+    } else if (view === "dashboard") {
+      // Defensive cleanup if old and new PWA assets were temporarily mixed.
+      root.querySelector(".bc-reminders")?.remove();
+    }
+    return result;
+  };
+
+  // Selecting a day changes only the calendar details—not an open template editor.
+  root.addEventListener("click", event => {
+    const button = event.target.closest("button[data-bc-date]");
+    if (!button || view !== "recurring") return;
+    const date = button.dataset.bcDate;
+    if (!date?.startsWith(month + "-")) return;
+    const schedule = scheduleFor(month);
+    const model = schedule && helpers()?.buildCalendar(month, schedule.bills);
+    if (!model?.days.some(day => day.date === date)) return;
+    selectedDate = date;
+    root.querySelectorAll("button[data-bc-date]").forEach(item => {
+      const current = item.dataset.bcDate === selectedDate;
+      item.classList.toggle("bc-selected-day", current);
+      item.setAttribute("aria-pressed", current ? "true" : "false");
+    });
+    const details = root.querySelector("#bc-selected");
+    if (details) details.innerHTML = selectedDayHTML(date, model);
+  });
+})();
+``````
+
+### `bills-calendar.css`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/bills-calendar.css)
+
+``````css
+/* Bills Calendar — compact accessible theme-matched layout */
+.bc-panel{min-width:0;margin:18px 0 24px;padding:clamp(13px,2vw,21px);border:1px solid var(--border);border-radius:14px;background:var(--bg)}
+.bc-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:12px}
+.bc-title-area{min-width:0}
+.bc-eyebrow{color:var(--accent);font-weight:800;font-size:10px;letter-spacing:1.3px}
+.bc-heading h2{font-size:18px;margin:5px 0}
+.bc-heading .panel-sub{margin:0;line-height:1.5}
+.bc-summary{display:flex;flex-wrap:wrap;gap:7px}
+.bc-summary span{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--border);background:var(--panel);color:var(--muted);border-radius:999px;padding:6px 10px;font-size:12px}
+.bc-summary strong{color:var(--text);font-variant-numeric:tabular-nums}
+.bc-calendar-header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;align-items:baseline;margin:20px 0 11px}
+.bc-calendar-header h3{font-size:15px;margin:0}
+.bc-calendar-header small{font-size:11px;color:var(--muted)}
+.bc-weekdays,.bc-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:clamp(3px,.75vw,8px)}
+.bc-weekdays{margin-bottom:6px;text-align:center;color:var(--muted);font-size:11px;font-weight:700}
+.bc-weekdays span{padding:7px 0}
+.bc-blank{min-width:0}
+.bc-day{appearance:none;min-width:0;min-height:64px;padding:8px 2px;border:1px solid var(--border);border-radius:10px;background:var(--panel);color:var(--text);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;text-align:center;transition:border-color .15s,background-color .15s}
+.bc-day:hover{border-color:var(--accent)}
+.bc-day:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.bc-day.bc-selected-day{border:2px solid var(--accent);background:var(--accent2)}
+.bc-day.bc-today .bc-number{text-decoration:underline;text-underline-offset:4px;font-weight:800}
+.bc-number{font-size:14px;font-variant-numeric:tabular-nums;font-weight:600;line-height:1}
+.bc-day-detail{display:flex;align-items:center;gap:4px;font-size:10px;font-weight:700}
+.bc-marker,.bc-legend-dot{display:inline-block;width:8px;height:8px;flex:none;border-radius:50%;background:var(--muted)}
+.bc-day[data-bc-mark="paid"] .bc-marker,.bc-legend-paid{background:var(--accent)}
+.bc-day[data-bc-mark="partial"] .bc-marker,.bc-legend-partial{background:#ca9439}
+.bc-day[data-bc-mark="overdue"] .bc-marker,.bc-legend-overdue{background:var(--danger)}
+.bc-day[data-bc-mark="scheduled"] .bc-marker,.bc-legend-scheduled{background:var(--muted)}
+.bc-legend{display:flex;flex-wrap:wrap;gap:8px 14px;margin:14px 0 0}
+.bc-legend-item{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--muted)}
+.bc-selected{background:var(--panel);border:1px solid var(--border);border-radius:11px;padding:15px;margin-top:16px}
+.bc-selected h3{font-size:15px;margin:0 0 12px}
+.bc-detail-list{list-style:none;display:grid;gap:10px;padding:0;margin:0}
+.bc-detail-list li{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:10px;border-bottom:1px solid var(--border)}
+.bc-detail-list li:last-child{padding-bottom:0;border-bottom:0}
+.bc-detail-list li>div{min-width:0}
+.bc-detail-list strong{display:block;font-size:13px;overflow-wrap:anywhere}
+.bc-detail-list small{display:block;font-size:12px;color:var(--muted);margin-top:4px}
+.bc-detail-values{text-align:right;flex-shrink:0}
+.bc-empty{font-size:13px;color:var(--muted);margin:10px 0}
+.bc-footnote{margin:12px 0 0;line-height:1.5}
+/* Only ONE reminder summary lives in Upcoming Bills on Overview. */
+.ub-attention{display:inline-flex;align-items:center;max-width:100%;margin:9px 0 0;border:1px solid var(--border);background:var(--bg);color:var(--text);border-radius:999px;padding:6px 10px;font-size:12px;font-weight:700}
+.ub-alert-note{color:var(--danger)!important;font-weight:700}
+.ub-next-month{border-top:1px solid var(--border);margin-top:14px;padding-top:14px}
+.ub-next-month h3{margin:0 0 10px;font-size:14px}
+.ub-next-month .ub-list{margin-top:0}
+@media(max-width:700px){
+ .bc-panel{padding:12px;margin:14px 0 18px}
+ .bc-summary{width:100%}
+ .bc-summary span{font-size:11px;padding:5px 9px}
+ .bc-calendar-header{margin-top:15px}
+ .bc-calendar-header small{font-size:10px}
+ .bc-weekdays,.bc-grid{gap:3px}
+ .bc-weekdays span{padding:5px 0}
+ .bc-day{min-height:48px;border-radius:7px;padding:6px 1px;gap:5px}
+ .bc-number{font-size:12px}
+ .bc-day-detail{gap:2px;font-size:9px}
+ .bc-marker,.bc-legend-dot{width:6px;height:6px}
+ .bc-selected{padding:12px}
+ .bc-detail-list li{gap:8px}
+ .bc-detail-values{max-width:48%}
+ .bc-legend{gap:9px}
+ .ub-attention{border-radius:10px}
+}
+``````
+
+### `bills-calendar.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/bills-calendar.js)
+
+``````javascript
+"use strict";
+/*
+  Penvoria v1.5 calendar/reminder calculations.
+  This module is read-only. All paid/partial statuses come from the
+  existing linked Spending expenses via PenvoriaUpcomingBills.getSchedule.
+*/
+(() => {
+  const validMonth = key => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(key));
+  const validDate = key => /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(String(key));
+
+  function shiftMonth(key, delta) {
+    if (!validMonth(key) || !Number.isInteger(delta)) return null;
+    const date = new Date(Date.UTC(Number(key.slice(0, 4)), Number(key.slice(5, 7)) - 1 + delta, 1));
+    return String(date.getUTCFullYear()).padStart(4, "0") + "-" +
+      String(date.getUTCMonth() + 1).padStart(2, "0");
+  }
+
+  function daysBetween(date, today) {
+    if (!validDate(date) || !validDate(today)) return null;
+    const toUtc = value => Date.UTC(
+      Number(value.slice(0, 4)), Number(value.slice(5, 7)) - 1, Number(value.slice(8, 10))
+    );
+    const ms = toUtc(date) - toUtc(today);
+    const result = Math.round(ms / 86400000);
+    if (new Date(toUtc(date)).toISOString().slice(0, 10) !== date ||
+        new Date(toUtc(today)).toISOString().slice(0, 10) !== today) return null;
+    return result;
+  }
+
+  function buildCalendar(monthKey, bills = []) {
+    if (!validMonth(monthKey)) return { month: null, offset: 0, days: [] };
+    const year = Number(monthKey.slice(0, 4));
+    const month = Number(monthKey.slice(5, 7));
+    const length = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const offset = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7;
+    const schedule = Array.isArray(bills) ? bills : [];
+    const days = Array.from({ length }, (_, index) => {
+      const day = index + 1;
+      const date = monthKey + "-" + String(day).padStart(2, "0");
+      const dayBills = schedule.filter(bill => bill && bill.dueDate === date);
+      const allPaid = dayBills.length > 0 && dayBills.every(bill => bill.status === "paid");
+      const hasOverdue = dayBills.some(bill => bill.status === "overdue" ||
+        (bill.status === "partial" && bill.timing === "date-passed"));
+      const hasPartial = dayBills.some(bill => bill.status === "partial");
+      const mark = allPaid ? "paid" : hasOverdue ? "overdue" :
+        hasPartial ? "partial" : dayBills.length ? "scheduled" : "none";
+      return { day, date, bills: dayBills, mark };
+    });
+    return { month: monthKey, offset, days };
+  }
+
+  function getReminders(bills, today, daysAhead = 7) {
+    if (!validDate(today) || !Number.isInteger(daysAhead) ||
+        daysAhead < 0 || daysAhead > 31) return [];
+    return (Array.isArray(bills) ? bills : [])
+      .flatMap(bill => {
+        if (!bill || bill.status === "paid" ||
+            !Number.isFinite(Number(bill.remaining)) || Number(bill.remaining) <= 0) return [];
+        const diff = daysBetween(bill.dueDate, today);
+        if (diff === null || diff > daysAhead) return [];
+        return [{ ...bill, daysUntil: diff, reminder: diff < 0 ? "overdue" :
+          diff === 0 ? "today" : "soon" }];
+      })
+      .sort((a, b) => a.daysUntil - b.daysUntil ||
+        String(a.title || "").localeCompare(String(b.title || "")));
+  }
+
+  function overviewReminders(currentBills, nextMonthBills, today, limit = 3) {
+  const current = Array.isArray(currentBills) ? currentBills : [];
+  const next = Array.isArray(nextMonthBills) ? nextMonthBills : [];
+  const alerts = getReminders([...current, ...next], today, 7);
+  const alertKeys = new Set(alerts.map(x => x.id + "|" + x.dueDate));
+  const priority = bill => {
+    if (bill.status === "paid") return 4;
+    if (!alertKeys.has(bill.id + "|" + bill.dueDate)) return 3;
+    const days = daysBetween(bill.dueDate, today);
+    return days < 0 ? 0 : days === 0 ? 1 : 2;
+  };
+  const ordered = [...current].sort((a,b) => {
+    const level = priority(a) - priority(b);
+    return level || String(a.dueDate).localeCompare(String(b.dueDate)) ||
+      String(a.title || "").localeCompare(String(b.title || ""));
+  });
+  const dateMonth = today.slice(0,7);
+  return {
+    alerts,
+    current: ordered.slice(0,limit),
+    remainingCurrent: Math.max(0,current.length-limit),
+    nextMonth: alerts.filter(x => x.dueDate.slice(0,7) !== dateMonth),
+  };
+}
+
+  const api = { shiftMonth, daysBetween, buildCalendar, getReminders, overviewReminders };
+  if (typeof window !== "undefined") window.PenvoriaBillsCalendar = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})();
+``````
+
+### `budget-month-picker.css`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/budget-month-picker.css)
+
+``````css
+/* Shared budget month picker — Overview, Planning, Spending, History, Recurring. */
+.month-label { position: relative; }
+.month-label .bm-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  width: auto;
+  min-width: 170px;
+  min-height: 43px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--panel);
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 700;
+}
+.bm-trigger .bm-selected { flex: 1; text-align: left; }
+.bm-trigger .bm-icon { flex: none; color: var(--accent); }
+.bm-trigger .bm-chevron { flex: none; color: var(--muted); }
+.month-label .bm-trigger[aria-expanded="true"] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent2);
+}
+.bm-trigger[aria-expanded="true"] .bm-chevron { transform: rotate(180deg); }
+.month-label:has(.bm-trigger[aria-expanded="true"]) { z-index: 30; }
+
+.month-label .bm-panel {
+  display: block;
+  position: absolute;
+  top: calc(100% + 9px);
+  right: 0;
+  z-index: 31;
+  width: min(328px, calc(100vw - 30px));
+  max-height: min(390px, calc(100dvh - 115px));
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 16px 40px #0b273026;
+}
+.month-label .bm-panel[hidden] { display: none !important; }
+.bm-header, .bm-year-row, .bm-footer { display: flex; align-items: center; }
+.bm-header { justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.bm-heading { color: var(--text); font-size: 14px; font-weight: 800; }
+.bm-heading-tag {
+  border-radius: 7px;
+  padding: 4px 7px;
+  color: var(--accent);
+  background: var(--accent2);
+  font-size: 10px;
+  font-weight: 700;
+}
+.bm-year-row {
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: var(--bg);
+}
+.bm-year { font-size: 16px; color: var(--text); font-weight: 800; font-variant-numeric: tabular-nums; }
+.month-label .bm-year-nav {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  background: var(--panel);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 26px;
+  line-height: 1;
+}
+.month-label .bm-year-nav:disabled { opacity: .35; cursor: default; }
+.bm-month-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  margin: 13px 0;
+}
+.month-label .bm-month {
+  min-width: 0;
+  min-height: 44px;
+  padding: 9px 4px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 650;
+  touch-action: manipulation;
+}
+.month-label .bm-month:hover { border-color: var(--accent); color: var(--accent); }
+.month-label .bm-month.is-current:not(.is-selected) { border-color: var(--accent); }
+.month-label .bm-month.is-selected,
+.month-label .bm-month.is-selected:hover {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+html.dark .month-label .bm-month.is-selected,
+body.dark .month-label .bm-month.is-selected { color: #102b28; }
+.bm-footer { justify-content: space-between; gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
+.bm-footer > span { color: var(--muted); font-size: 11px; }
+.month-label .bm-current-shortcut {
+  padding: 8px 10px;
+  border: none;
+  border-radius: 9px;
+  background: var(--accent2);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+@media (max-width: 700px) {
+  .heading-actions { min-width: 0; }
+  .month-label { min-width: 0; flex: 0 0 auto; }
+  .month-label .bm-month-label-text { display: none; }
+  .month-label .bm-trigger { min-width: 145px; min-height: 44px; padding: 9px 10px; font-size: 13px; }
+  .month-label .bm-panel { left: 0; right: auto; padding: 12px; }
+  .month-label .bm-month { min-height: 46px; font-size: 14px; }
+}
+``````
+
+### `budget-month-picker.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/budget-month-picker.js)
+
+``````javascript
+"use strict";
+
+/*
+  Penvoria budget month selector.
+  The native <input type="month"> remains the source of truth.
+  Selecting a tile dispatches its existing "change" event, so
+  all views, calculations, and cloud logic stay unchanged.
+*/
+(() => {
+  const input = document.getElementById("monthPicker");
+  const container = input?.closest(".month-label");
+  if (!input || !container || input.dataset.penvoriaMonthPicker) return;
+
+  const MONTHS = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+  ];
+  const keyPattern = /^([0-9]{4})-(0[1-9]|1[0-2])$/;
+  const isValidMonth = (key) => {
+    const match = keyPattern.exec(String(key));
+    return Boolean(match && Number(match[1]) >= 1);
+  };
+  const thisMonth = () => {
+    const now = new Date();
+    return String(now.getFullYear()).padStart(4, "0") + "-" +
+      String(now.getMonth() + 1).padStart(2, "0");
+  };
+  const keyFor = (year, index) =>
+    String(year).padStart(4, "0") + "-" + String(index + 1).padStart(2, "0");
+
+  let displayedYear = Number((isValidMonth(input.value) ? input.value : thisMonth()).slice(0, 4));
+  let currentKey = "";
+  input.dataset.penvoriaMonthPicker = "true";
+
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.id = "budgetMonthTrigger";
+  trigger.className = "bm-trigger";
+  trigger.setAttribute("aria-haspopup", "true");
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.setAttribute("aria-controls", "budgetMonthPanel");
+  trigger.innerHTML =
+    '<svg class="bm-icon" width="19" height="19" viewBox="0 0 24 24" fill="none" ' +
+    'stroke="currentColor" stroke-width="1.7" stroke-linecap="round" ' +
+    'stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="3" y="5" width="18" height="16" rx="2"/>' +
+    '<path d="M7 3v4M17 3v4M3 10h18"/></svg>' +
+    '<span class="bm-selected"></span>' +
+    '<svg class="bm-chevron" width="15" height="15" viewBox="0 0 24 24" ' +
+    'fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
+    '<path d="m6 9 6 6 6-6"/></svg>';
+
+  const panel = document.createElement("div");
+  panel.id = "budgetMonthPanel";
+  panel.className = "bm-panel";
+  panel.hidden = true;
+  panel.setAttribute("role", "group");
+  panel.setAttribute("aria-label", "Choose a budget month");
+
+  input.insertAdjacentElement("afterend", trigger);
+  trigger.insertAdjacentElement("afterend", panel);
+  // Progressive enhancement: if the script didn't run, the native input
+  // would still be visible and functional.
+  input.type = "hidden";
+  input.hidden = true;
+
+  function closePanel(restoreFocus = false) {
+    if (panel.hidden) return;
+    panel.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus({ preventScroll: true });
+  }
+
+  function sync(key) {
+    if (!isValidMonth(key)) return;
+    const changed = key !== currentKey;
+    currentKey = key;
+    input.value = key;
+    const year = Number(key.slice(0, 4));
+    const monthIndex = Number(key.slice(5, 7)) - 1;
+    const label = MONTHS[monthIndex] + " " + year;
+    trigger.querySelector(".bm-selected").textContent = label;
+    trigger.setAttribute("aria-label", "Budget month: " + label + ". Choose another month");
+    if (changed) {
+      displayedYear = year;
+      closePanel(false);
+    }
+  }
+
+  function renderPanel() {
+    const selectedKey = isValidMonth(input.value) ? input.value : thisMonth();
+    const today = thisMonth();
+    const buttons = MONTHS.map((name, index) => {
+      const key = keyFor(displayedYear, index);
+      const active = key === selectedKey;
+      const current = key === today;
+      return '<button type="button" class="bm-month' +
+        (active ? " is-selected" : "") +
+        (current ? " is-current" : "") +
+        '" data-budget-month="' + key + '"' +
+        ' aria-label="' + name + " " + displayedYear + '"' +
+        ' aria-pressed="' + active + '"' +
+        (current ? ' aria-current="date"' : "") +
+        '>' + name.slice(0, 3) + '</button>';
+    }).join("");
+
+    panel.innerHTML =
+      '<div class="bm-header">' +
+      '<span class="bm-heading">Choose month</span>' +
+      '<span class="bm-heading-tag">Budget view</span></div>' +
+      '<div class="bm-year-row">' +
+      '<button type="button" class="bm-year-nav" data-bm-nav="-1"' +
+      (displayedYear <= 1 ? " disabled" : "") +
+      ' aria-label="Previous year">‹</button>' +
+      '<strong class="bm-year" aria-live="polite">' + displayedYear + '</strong>' +
+      '<button type="button" class="bm-year-nav" data-bm-nav="1"' +
+      (displayedYear >= 9999 ? " disabled" : "") +
+      ' aria-label="Next year">›</button></div>' +
+      '<div class="bm-month-grid" role="group" aria-label="Months in ' +
+      displayedYear + '">' + buttons + '</div>' +
+      '<div class="bm-footer">' +
+      '<button type="button" class="bm-current-shortcut" data-bm-current>' +
+      'Current month</button>' +
+      '<span>Switch budget view</span></div>';
+  }
+
+  function openPanel() {
+    const selectedKey = isValidMonth(input.value) ? input.value : thisMonth();
+    displayedYear = Number(selectedKey.slice(0, 4));
+    renderPanel();
+    panel.hidden = false;
+    trigger.setAttribute("aria-expanded", "true");
+  }
+
+  function chooseMonth(key) {
+    if (!isValidMonth(key)) return;
+    closePanel(false);
+    const changed = input.value !== key;
+    input.value = key;
+    sync(key);
+    if (changed) {
+      // Existing app.js handler selects the month and calls render().
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    trigger.focus({ preventScroll: true });
+  }
+
+  trigger.addEventListener("click", () => {
+    if (panel.hidden) openPanel();
+    else closePanel(true);
+  });
+
+  panel.addEventListener("click", (event) => {
+    const tile = event.target.closest("button[data-budget-month]");
+    if (tile && panel.contains(tile)) {
+      chooseMonth(tile.dataset.budgetMonth);
+      return;
+    }
+
+    const yearNav = event.target.closest("button[data-bm-nav]");
+    if (yearNav && panel.contains(yearNav)) {
+      const nextYear = displayedYear + Number(yearNav.dataset.bmNav);
+      if (nextYear < 1 || nextYear > 9999) return;
+      const direction = yearNav.dataset.bmNav;
+      displayedYear = nextYear;
+      renderPanel();
+      panel.querySelector('button[data-bm-nav="' + direction + '"]')?.focus();
+      return;
+    }
+
+    if (event.target.closest("button[data-bm-current]")) {
+      chooseMonth(thisMonth());
+    }
+  });
+
+  // Arrow keys move through months. Enter/Space are handled by the buttons.
+  panel.addEventListener("keydown", (event) => {
+    const tile = event.target.closest("button[data-budget-month]");
+    if (!tile) return;
+    const index = Number(tile.dataset.budgetMonth.slice(5, 7)) - 1;
+    const steps = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -3, ArrowDown: 3 };
+    let next = index;
+    if (Object.hasOwn(steps, event.key)) next += steps[event.key];
+    else if (event.key === "Home") next = Math.floor(index / 3) * 3;
+    else if (event.key === "End") next = Math.floor(index / 3) * 3 + 2;
+    else return;
+
+    event.preventDefault();
+    next = Math.max(0, Math.min(11, next));
+    panel.querySelector('button[data-budget-month="' +
+      keyFor(displayedYear, next) + '"]')?.focus();
+  });
+
+  document.addEventListener("pointerdown", (event) => {
+    if (!panel.hidden && !container.contains(event.target)) closePanel(false);
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !panel.hidden) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closePanel(true);
+    }
+  }, true);
+
+  // Keep the visible label in sync when the month changes through
+  // History or the existing native month field logic.
+  input.addEventListener("change", () => sync(input.value));
+  sync(isValidMonth(input.value) ? input.value : thisMonth());
+
+  window.PenvoriaBudgetMonthPicker = { sync };
+})();
+``````
+
+### `cloud-refresh.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/cloud-refresh.js)
+
+``````javascript
+"use strict";
+
+/* Penvoria: pull changes made on another device. */
+
+(() => {
+  const cloud = window.penvoriaCloud;
+  const status = document.getElementById("cloudStatus");
+
+  if (!cloud || !status) return;
+
+  const button = document.createElement("button");
+  button.type = "button";
+  button.id = "cloudRefreshBtn";
+  button.className = "mini-btn";
+  button.textContent = "Refresh";
+  button.setAttribute("aria-label", "Refresh monthly budgets from cloud");
+
+  status.insertAdjacentElement("afterend", button);
+
+  let reading = false;
+  let labelTimer = null;
+  let lastCheck = 0;
+
+  const sameVersions = (a, b) => {
+    const keys = Object.keys(a);
+
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((key) => a[key] === b[key])
+    );
+  };
+
+  function blockReason() {
+    if (!navigator.onLine) return "You're offline.";
+
+    if (!cloud.ready || !cloud.user) {
+      return "Your account is not ready.";
+    }
+
+    if (cloud.recoveryError) {
+      return "Resolve the local recovery error first.";
+    }
+
+    if (
+      cloud.syncing ||
+      Object.keys(cloud.drafts).length ||
+      cloud.conflicts.size
+    ) {
+      return "Save or resolve pending changes " + "on this device first.";
+    }
+
+    const overlay = document.getElementById("overlay");
+
+    if (overlay && !overlay.classList.contains("hidden")) {
+      return "Close the entry form before refreshing.";
+    }
+
+    if (document.querySelector("dialog[open], #pr-form, #pg-form")) {
+      return "Close the open form or dialog before refreshing.";
+    }
+
+    if (document.activeElement?.matches("input, select, textarea")) {
+      return "Finish editing the current field before refreshing.";
+    }
+
+    return null;
+  }
+
+  function showButtonLabel(message) {
+    clearTimeout(labelTimer);
+    button.textContent = message;
+
+    labelTimer = setTimeout(() => {
+      if (!reading) button.textContent = "Refresh";
+    }, 2500);
+  }
+
+  async function pullMonths(manual = false) {
+    if (reading || document.hidden) return;
+
+    const blocked = blockReason();
+
+    if (blocked) {
+      if (manual) alert(blocked);
+      return;
+    }
+
+    const account = cloud.user;
+    const accountId = account.id;
+    const originalVersions = { ...cloud.versions };
+
+    reading = true;
+    lastCheck = Date.now();
+
+    button.disabled = true;
+    button.textContent = "Checking...";
+
+    try {
+      const { data: rows, error } = await cloud.client
+        .from("monthly_budgets")
+        .select("month,data,revision")
+        .eq("user_id", accountId)
+        .order("month", { ascending: true });
+
+      if (error) throw error;
+
+      // Never overwrite a newer local change.
+      if (
+        cloud.user !== account ||
+        blockReason() ||
+        !sameVersions(originalVersions, cloud.versions)
+      ) {
+        showButtonLabel("Try again");
+        return;
+      }
+
+      const remoteMonths = {};
+      const remoteVersions = {};
+
+      for (const row of rows || []) {
+        const key = String(row.month).slice(0, 7);
+
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(key)) {
+          continue;
+        }
+
+        remoteMonths[key] = {
+          income: Array.isArray(row.data?.income) ? row.data.income : [],
+          needs: Array.isArray(row.data?.needs) ? row.data.needs : [],
+          expenses: Array.isArray(row.data?.expenses) ? row.data.expenses : [],
+          savings: Array.isArray(row.data?.savings) ? row.data.savings : [],
+          goals: Array.isArray(row.data?.goals) ? row.data.goals : [],
+        };
+
+        remoteVersions[key] = row.revision;
+      }
+
+      if (!sameVersions(cloud.versions, remoteVersions)) {
+        const selectedWasDeleted =
+          Object.hasOwn(originalVersions, month) &&
+          !Object.hasOwn(remoteVersions, month);
+
+        // Update the local view from Supabase.
+        cloud.versions = remoteVersions;
+        state.months = remoteMonths;
+
+        // If the selected month was deleted elsewhere,
+        // move to another available month.
+        if (selectedWasDeleted) {
+          month = Object.keys(remoteVersions).sort().at(-1) || todayMonth();
+        }
+
+        const scrollArea = document.querySelector(".main");
+
+        const previousScroll = scrollArea?.scrollTop ?? 0;
+
+        render();
+
+        if (scrollArea) {
+          scrollArea.scrollTop = previousScroll;
+        }
+
+        showButtonLabel("Updated");
+      } else if (manual) {
+        showButtonLabel("Up to date");
+      }
+    } catch (error) {
+      console.warn("Could not refresh Penvoria budgets:", error);
+
+      if (manual) {
+        alert("Could not refresh budgets: " + error.message);
+      }
+
+      showButtonLabel("Retry");
+    } finally {
+      reading = false;
+      button.disabled = false;
+
+      if (button.textContent === "Checking...") {
+        button.textContent = "Refresh";
+      }
+    }
+  }
+
+  // Manual refresh button.
+  button.addEventListener("click", () => {
+    void pullMonths(true);
+  });
+
+  // Automatically check when returning to the app.
+  function refreshOnReturn() {
+    if (!document.hidden) {
+      void pullMonths(false);
+    }
+  }
+
+  document.addEventListener("visibilitychange", refreshOnReturn);
+
+  window.addEventListener("focus", refreshOnReturn);
+  window.addEventListener("online", refreshOnReturn);
+
+  // Check for changes every 30 seconds while open.
+  setInterval(() => {
+    if (!document.hidden && Date.now() - lastCheck > 30000) {
+      void pullMonths(false);
+    }
+  }, 30000);
+})();
+``````
+
+### `cloud.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/cloud.js)
+
+``````javascript
+"use strict";
+
+/* ==========================================
+   PENVORIA - SUPABASE CLOUD INTEGRATION
+   Reliable synchronization and recovery
+   ========================================== */
+
+const config = window.PENVORIA_CONFIG;
+
+const cloud = {
+  client: null,
+  user: null,
+  ready: false,
+  pending: Promise.resolve(),
+  syncing: false,
+  failed: false,
+  recoveryError: false,
+  versions: {},
+  drafts: {},
+  conflicts: new Set(),
+  retryTimer: null,
+  retryCount: 0,
+};
+
+window.penvoriaCloud = cloud;
+
+let authMode = "login";
+let loadingAccount = false;
+let authEpoch = 0;
+
+/* ==========================================
+   ONE ACTIVE EDITING TAB PER ACCOUNT
+   ========================================== */
+
+let editLockUser = null;
+let editLockRelease = null;
+
+function releaseAccountEditLock() {
+  const release = editLockRelease;
+
+  editLockRelease = null;
+  editLockUser = null;
+
+  if (release) release();
+}
+
+async function acquireAccountEditLock(userId) {
+  if (editLockUser === userId && editLockRelease) {
+    return true;
+  }
+
+  if (!navigator.locks?.request) {
+    throw new Error(
+      "Single-tab protection requires HTTPS " +
+        "or localhost and Web Locks support.",
+    );
+  }
+
+  let resolveAcquired;
+  let reported = false;
+
+  const acquired = new Promise((resolve) => {
+    resolveAcquired = (success) => {
+      if (!reported) {
+        reported = true;
+        resolve(success);
+      }
+    };
+  });
+
+  // Hold the lock until logout or tab closure.
+  // Do not await its entire lifetime.
+  const lifetime = navigator.locks.request(
+    "penvoria-editor:" + userId,
+    { ifAvailable: true },
+
+    async (lock) => {
+      if (!lock) {
+        resolveAcquired(false);
+        return;
+      }
+
+      await new Promise((release) => {
+        editLockUser = userId;
+        editLockRelease = release;
+        resolveAcquired(true);
+      });
+    },
+  );
+
+  void lifetime.catch((error) => {
+    console.error("Penvoria editing lock failed:", error);
+
+    resolveAcquired(false);
+
+    if (editLockUser === userId) {
+      // Fail closed if the lock is lost.
+      editLockUser = null;
+      editLockRelease = null;
+      cloud.ready = false;
+
+      document.body.classList.remove("authenticated");
+
+      document.body.classList.add("auth-locked");
+
+      authScreen.hidden = false;
+      authForm.hidden = true;
+      hideStartupScreen();
+
+      setAuthMessage(
+        "Editing lock lost. Preserve this tab " +
+          "and export a backup before restarting.",
+        true,
+      );
+    }
+  });
+
+  return acquired;
+}
+
+const authScreen = document.querySelector("#authScreen");
+const startupScreen = document.querySelector("#startupScreen");
+const authForm = document.querySelector("#authForm");
+const authMessage = document.querySelector("#authMessage");
+const authSubmit = document.querySelector("#authSubmit");
+const cloudStatus = document.querySelector("#cloudStatus");
+
+/* ==========================================
+   1. STATUS & SCREEN MANAGEMENT
+   ========================================== */
+
+function setCloudStatus(message, error = false) {
+  cloudStatus.textContent = message;
+  cloudStatus.classList.toggle("sync-error", error);
+}
+
+function setAuthMessage(message, error = false) {
+  authMessage.textContent = message;
+  authMessage.classList.toggle("auth-error", error);
+}
+
+function hideStartupScreen() {
+  if (startupScreen) {
+    startupScreen.hidden = true;
+  }
+}
+
+function clearRetryTimer() {
+  if (cloud.retryTimer !== null) {
+    clearTimeout(cloud.retryTimer);
+    cloud.retryTimer = null;
+  }
+}
+
+function clearCloudMemory() {
+  clearRetryTimer();
+
+  cloud.ready = false;
+  cloud.user = null;
+  cloud.failed = false;
+  cloud.recoveryError = false;
+
+  cloud.versions = {};
+  cloud.drafts = {};
+  cloud.conflicts = new Set();
+  cloud.retryCount = 0;
+}
+
+function showLogin() {
+  window.PenvoriaRecurring?.reset();
+  authEpoch += 1;
+  releaseAccountEditLock();
+  clearCloudMemory();
+
+  // Do not expose another account's budgets.
+  state = { months: {} };
+
+  document.body.classList.remove("authenticated", "auth-pending");
+
+  document.body.classList.add("auth-locked");
+
+  authScreen.hidden = false;
+
+  // Clear the password whenever the login screen appears.
+  const passwordInput = document.getElementById("authPassword");
+
+  if (passwordInput) {
+    passwordInput.value = "";
+  }
+
+  authForm.hidden = false;
+
+  setAuthMessage("");
+  hideStartupScreen();
+}
+
+function showDashboard() {
+  authScreen.hidden = true;
+
+  document.body.classList.remove("auth-pending", "auth-locked");
+
+  document.body.classList.add("authenticated");
+
+  hideStartupScreen();
+}
+
+/* ==========================================
+   2. MONTHLY DATA HELPERS
+   ========================================== */
+
+function normalizeMonth(value) {
+  return {
+    income: Array.isArray(value?.income) ? value.income : [],
+
+    needs: Array.isArray(value?.needs) ? value.needs : [],
+
+    expenses: Array.isArray(value?.expenses) ? value.expenses : [],
+
+    savings: Array.isArray(value?.savings) ? value.savings : [],
+    goals: Array.isArray(value?.goals) ? value.goals : [],
+  };
+}
+
+function validMonth(key) {
+  return /^\d{4}-(0[1-9]|1[0-2])$/.test(key);
+}
+
+/* ==========================================
+   3. LOCAL RECOVERY FOR UNSAVED CHANGES
+   ========================================== */
+
+// Each user has a separate pending-save area.
+// Only unsynced changes are stored here.
+//
+// WARNING:
+// Pending financial data is stored in readable
+// browser storage until successfully synced.
+
+function draftStorageKey(userId) {
+  return `penvoria-unsynced-v2:${userId}`;
+}
+
+function storeDrafts() {
+  if (!cloud.user) return false;
+
+  // Do not overwrite an unreadable recovery record.
+  if (cloud.recoveryError) return false;
+
+  try {
+    const key = draftStorageKey(cloud.user.id);
+
+    if (Object.keys(cloud.drafts).length) {
+      localStorage.setItem(key, JSON.stringify(cloud.drafts));
+    } else {
+      // Remove temporary records after syncing.
+      localStorage.removeItem(key);
+    }
+
+    return true;
+  } catch (error) {
+    console.error("Could not save local recovery draft:", error);
+
+    setCloudStatus("Local backup failed — export a backup now", true);
+
+    return false;
+  }
+}
+
+function restoreDrafts(userId, serverMonths) {
+  cloud.recoveryError = false;
+  cloud.drafts = {};
+  cloud.conflicts.clear();
+
+  try {
+    const stored = JSON.parse(
+      localStorage.getItem(draftStorageKey(userId)) || "{}",
+    );
+
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
+      return;
+    }
+
+    for (const [key, draft] of Object.entries(stored)) {
+      if (!validMonth(key) || !draft || !draft.data) {
+        continue;
+      }
+
+      const baseRevision = draft.baseRevision || null;
+
+      cloud.drafts[key] = {
+        data: normalizeMonth(draft.data),
+        baseRevision,
+        token: draft.token || crypto.randomUUID(),
+      };
+
+      // Recover locally unsaved edits.
+      serverMonths[key] = cloud.drafts[key].data;
+
+      // Detect changes made by another device.
+      if ((cloud.versions[key] || null) !== baseRevision) {
+        cloud.conflicts.add(key);
+      }
+    }
+  } catch (error) {
+    console.error("Could not restore pending changes:", error);
+
+    cloud.recoveryError = true;
+    setCloudStatus("Local recovery error ? do not clear browser data", true);
+  }
+}
+
+/* ==========================================
+   4. SYNCHRONIZATION STATUS
+   ========================================== */
+
+function updateSyncStatus() {
+  const count = Object.keys(cloud.drafts).length;
+
+  if (cloud.recoveryError) {
+    setCloudStatus("Local recovery error ? do not clear browser data", true);
+    return;
+  }
+
+  if (cloud.conflicts.size) {
+    setCloudStatus(
+      `Sync conflict (${cloud.conflicts.size} month(s)) — export backup`,
+      true,
+    );
+  } else if (count === 0) {
+    cloud.failed = false;
+    setCloudStatus("All changes saved");
+  } else if (!navigator.onLine) {
+    setCloudStatus(`${count} unsynced month(s) — offline`, true);
+  } else if (cloud.syncing) {
+    setCloudStatus(`Saving ${count} month(s)...`);
+  } else {
+    setCloudStatus(`${count} month(s) waiting to sync`, cloud.failed);
+  }
+}
+
+/* ==========================================
+   5. SAFE SUPABASE WRITES
+   ========================================== */
+
+// The database creates a new revision whenever
+// a monthly budget is updated.
+//
+// Only update when the existing revision matches
+// the version previously loaded by this device.
+
+async function writeMonth(monthKey, draft, userId) {
+  const update = {
+    data: draft.data,
+  };
+
+  // This month does not exist in the cloud yet.
+  if (draft.baseRevision === null) {
+    const { data: row, error } = await cloud.client
+      .from("monthly_budgets")
+      .insert({
+        user_id: userId,
+        month: `${monthKey}-01`,
+        ...update,
+      })
+      .select("revision")
+      .single();
+
+    // Another device created this month first.
+    if (error?.code === "23505") {
+      return { conflict: true };
+    }
+
+    if (error) throw error;
+
+    return {
+      revision: row.revision,
+    };
+  }
+
+  // Existing month: save only if it is unchanged.
+  const { data: row, error } = await cloud.client
+    .from("monthly_budgets")
+    .update(update)
+    .eq("user_id", userId)
+    .eq("month", `${monthKey}-01`)
+    .eq("revision", draft.baseRevision)
+    .select("revision")
+    .maybeSingle();
+
+  if (error) throw error;
+
+  // No matching revision means the record changed
+  // since we last loaded it.
+  if (!row) {
+    return { conflict: true };
+  }
+
+  return {
+    revision: row.revision,
+  };
+}
+
+/* ==========================================
+   6. AUTOMATIC RETRY
+   ========================================== */
+
+function scheduleRetry() {
+  if (cloud.retryTimer !== null || !cloud.ready) {
+    return;
+  }
+
+  // Exponential retry delay, capped at 30 seconds.
+  const seconds = Math.min(30, 2 ** Math.min(++cloud.retryCount, 5));
+
+  cloud.retryTimer = setTimeout(() => {
+    cloud.retryTimer = null;
+
+    void flushCloudQueue();
+  }, seconds * 1000);
+}
+
+/* ==========================================
+   7. CLOUD SAVE QUEUE
+   ========================================== */
+
+function flushCloudQueue() {
+  if (cloud.recoveryError) {
+    updateSyncStatus();
+    return cloud.pending;
+  }
+
+  if (!cloud.ready || !cloud.user || cloud.syncing) {
+    return cloud.pending;
+  }
+
+  if (!navigator.onLine) {
+    updateSyncStatus();
+    return cloud.pending;
+  }
+
+  cloud.syncing = true;
+
+  const userId = cloud.user.id;
+
+  clearRetryTimer();
+  updateSyncStatus();
+
+  cloud.pending = (async () => {
+    try {
+      while (cloud.ready && cloud.user?.id === userId) {
+        const next = Object.entries(cloud.drafts).find(([key]) => {
+          return !cloud.conflicts.has(key);
+        });
+
+        if (!next) break;
+
+        const [key, draft] = next;
+
+        try {
+          const result = await writeMonth(key, draft, userId);
+
+          if (cloud.user?.id !== userId) {
+            break;
+          }
+
+          if (result.conflict) {
+            cloud.conflicts.add(key);
+            cloud.failed = true;
+
+            console.warn(`Penvoria sync conflict for ${key}`);
+
+            // Preserve the local changes.
+            // Never overwrite the newer cloud version.
+            continue;
+          }
+
+          cloud.versions[key] = result.revision;
+
+          const latest = cloud.drafts[key];
+
+          if (latest?.token === draft.token) {
+            // This edit has finished syncing.
+            delete cloud.drafts[key];
+          } else if (latest) {
+            // A newer local edit happened during
+            // the previous network request.
+            latest.baseRevision = result.revision;
+          }
+
+          storeDrafts();
+
+          cloud.retryCount = 0;
+        } catch (error) {
+          cloud.failed = true;
+
+          console.error("Penvoria sync failed:", error);
+
+          // Keep the unsynced snapshot for retry.
+          scheduleRetry();
+
+          break;
+        }
+      }
+    } finally {
+      cloud.syncing = false;
+      updateSyncStatus();
+
+      if (
+        cloud.ready &&
+        cloud.user?.id !== userId &&
+        navigator.onLine &&
+        Object.keys(cloud.drafts).some((key) => !cloud.conflicts.has(key))
+      ) {
+        void flushCloudQueue();
+      }
+    }
+  })();
+
+  return cloud.pending;
+}
+
+// Called by the existing save() in app.js.
+
+cloud.queueSave = function (monthKey, record) {
+  if (!cloud.ready || !cloud.user || !validMonth(monthKey)) {
+    return;
+  }
+
+  const existing = cloud.drafts[monthKey];
+
+  cloud.drafts[monthKey] = {
+    data: JSON.parse(JSON.stringify(normalizeMonth(record))),
+
+    // Preserve the original revision while
+    // changes are still pending.
+    baseRevision: existing
+      ? existing.baseRevision
+      : cloud.versions[monthKey] || null,
+
+    token: crypto.randomUUID(),
+  };
+
+  // Preserve a copy before starting the request.
+  const protectedLocally = storeDrafts();
+
+  if (!protectedLocally) {
+    alert(
+      "This device could not preserve the pending change. " +
+        "Export a backup before closing Penvoria.",
+    );
+  }
+
+  updateSyncStatus();
+
+  void flushCloudQueue();
+};
+
+/* ==========================================
+   8. LOAD USER'S CLOUD BUDGETS
+   ========================================== */
+
+async function loadAccount() {
+  if (loadingAccount) return;
+
+  const thisLoadEpoch = authEpoch;
+  loadingAccount = true;
+  cloud.ready = false;
+
+  try {
+    setCloudStatus("Loading cloud budgets...");
+
+    const { data: userData, error: userError } =
+      await cloud.client.auth.getUser();
+
+    if (userError) throw userError;
+    if (thisLoadEpoch !== authEpoch) return;
+
+    if (!userData.user) {
+      showLogin();
+      return;
+    }
+
+    const account = userData.user;
+
+    // Protect shared pending financial records.
+    const hasEditLock = await acquireAccountEditLock(account.id);
+
+    if (thisLoadEpoch !== authEpoch) {
+      if (hasEditLock) releaseAccountEditLock();
+      return;
+    }
+
+    if (!hasEditLock) {
+      cloud.ready = false;
+      cloud.user = null;
+      state = { months: {} };
+
+      document.body.classList.remove("authenticated", "auth-pending");
+
+      document.body.classList.add("auth-locked");
+
+      authScreen.hidden = false;
+      authForm.hidden = true;
+
+      document.querySelector("#authHeading").textContent =
+        "Penvoria is open in another tab";
+
+      document.querySelector("#authSubtitle").textContent =
+        "Close the other Penvoria tab or window, then reload this one.";
+
+      setAuthMessage("Only one tab can edit this account at a time.", true);
+
+      setCloudStatus("Another tab is editing ? this tab is locked", true);
+
+      hideStartupScreen();
+      return;
+    }
+
+    cloud.user = account;
+
+    const { data: rows, error } = await cloud.client
+      .from("monthly_budgets")
+      .select("month,data,revision")
+      .eq("user_id", account.id)
+      .order("month", { ascending: true });
+
+    if (error) throw error;
+    if (thisLoadEpoch !== authEpoch) return;
+
+    const months = {};
+
+    cloud.versions = {};
+
+    for (const row of rows || []) {
+      const key = row.month.slice(0, 7);
+
+      if (!validMonth(key)) continue;
+
+      months[key] = normalizeMonth(row.data);
+
+      cloud.versions[key] = row.revision;
+    }
+
+    // Recover changes saved locally during
+    // a previous interrupted session.
+    restoreDrafts(account.id, months);
+
+    state = {
+      months,
+    };
+
+    showDashboard();
+
+    // render() only updates the interface.
+    render();
+
+    cloud.ready = true;
+    cloud.failed = false;
+
+    updateSyncStatus();
+
+    // Recurring templates are a separate owner-scoped cloud table.
+    void window.PenvoriaRecurring?.loadForUser(account.id);
+
+    // Retry any recovered unsynced months.
+    void flushCloudQueue();
+  } catch (error) {
+    releaseAccountEditLock();
+    console.error("Cloud loading failed:", error);
+
+    cloud.ready = false;
+
+    document.body.classList.remove("authenticated", "auth-pending");
+
+    document.body.classList.add("auth-locked");
+
+    authScreen.hidden = false;
+    hideStartupScreen();
+
+    setAuthMessage("Could not load budgets. " + error.message, true);
+
+    setCloudStatus("Cloud connection failed", true);
+  } finally {
+    loadingAccount = false;
+  }
+}
+
+/* ==========================================
+   9. AUTHENTICATION
+   ========================================== */
+
+function setAuthMode(mode) {
+  authMode = mode;
+
+  const signup = mode === "signup";
+
+  document.querySelector("#authHeading").textContent = signup
+    ? "Create your account"
+    : "Welcome back";
+
+  document.querySelector("#authSubtitle").textContent = signup
+    ? "Create an account to save your monthly budgets."
+    : "Sign in to access your finances.";
+
+  document.querySelector("#authSwitchText").textContent = signup
+    ? "Already have an account?"
+    : "Don't have an account?";
+
+  document.querySelector("#authSwitch").textContent = signup
+    ? "Sign in"
+    : "Create account";
+
+  authSubmit.textContent = signup ? "Create account" : "Sign in";
+
+  document.querySelector("#authPassword").autocomplete = signup
+    ? "new-password"
+    : "current-password";
+
+  setAuthMessage("");
+}
+
+document.querySelector("#authSwitch").addEventListener("click", () => {
+  setAuthMode(authMode === "login" ? "signup" : "login");
+});
+
+authForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+
+  if (!cloud.client?.auth) {
+    setAuthMessage("Supabase is not connected. Refresh the page.", true);
+    return;
+  }
+
+  const email = document.querySelector("#authEmail").value.trim();
+
+  const password = document.querySelector("#authPassword").value;
+
+  authSubmit.disabled = true;
+
+  setAuthMessage("Please wait...");
+
+  try {
+    if (authMode === "signup") {
+      const { data: result, error } = await cloud.client.auth.signUp({
+        email,
+        password,
+        options: {
+          emailRedirectTo: window.location.origin + window.location.pathname,
+        },
+      });
+
+      if (error) throw error;
+
+      if (result.session) {
+        await loadAccount();
+      } else {
+        setAuthMessage(
+          "Check your email for the confirmation link, then sign in.",
+        );
+      }
+    } else {
+      const { error } = await cloud.client.auth.signInWithPassword({
+        email,
+        password,
+      });
+
+      if (error) throw error;
+
+      await loadAccount();
+    }
+  } catch (error) {
+    setAuthMessage(error.message, true);
+  } finally {
+    authSubmit.disabled = false;
+  }
+});
+
+/* ==========================================
+   10. SAFE LOGOUT
+   ========================================== */
+
+document.querySelector("#logoutBtn").addEventListener("click", async () => {
+  if (!cloud.user) return;
+
+  // Never discard unsynced edits during logout.
+  if (Object.keys(cloud.drafts).length) {
+    await flushCloudQueue();
+
+    if (Object.keys(cloud.drafts).length) {
+      alert(
+        "Unsynced changes remain. " +
+          "Connect to the internet or resolve the conflict " +
+          "before logging out. " +
+          "You can export a backup now.",
+      );
+
+      return;
+    }
+  }
+
+  await cloud.pending;
+
+  const { error } = await cloud.client.auth.signOut();
+
+  if (error) {
+    alert(error.message);
+    return;
+  }
+
+  showLogin();
+});
+
+/* ==========================================
+   11. CONNECTION & APP VISIBILITY
+   ========================================== */
+
+// Retry when internet returns.
+window.addEventListener("online", () => {
+  if (cloud.ready) {
+    void flushCloudQueue();
+  }
+});
+
+// Display offline status.
+window.addEventListener("offline", updateSyncStatus);
+
+// Retry when returning to the iPhone app.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && cloud.ready) {
+    void flushCloudQueue();
+  }
+});
+
+/* ==========================================
+   12. INITIALIZE SUPABASE
+   ========================================== */
+
+async function initializeCloud() {
+  document.body.classList.add("auth-pending");
+
+  authScreen.hidden = true;
+  authSubmit.disabled = true;
+
+  if (startupScreen) {
+    startupScreen.hidden = false;
+  }
+
+  try {
+    if (
+      !config?.url ||
+      !config?.publishableKey ||
+      config.url.includes("YOUR_PROJECT_ID") ||
+      config.publishableKey.includes("YOUR_SUPABASE")
+    ) {
+      throw new Error(
+        "Set your Supabase URL and publishable key in config.js.",
+      );
+    }
+
+    if (typeof window.supabase?.createClient !== "function") {
+      throw new Error("Supabase library could not load.");
+    }
+
+    cloud.client = window.supabase.createClient(
+      config.url,
+      config.publishableKey,
+    );
+
+    if (!cloud.client?.auth) {
+      throw new Error("Supabase authentication failed.");
+    }
+
+    cloud.client.auth.onAuthStateChange((event, session) => {
+      if (event === "SIGNED_OUT") {
+        const hadDrafts = Object.keys(cloud.drafts).length > 0;
+
+        showLogin();
+
+        if (hadDrafts) {
+          setAuthMessage(
+            "Signed out. Sign back in to recover pending changes saved on this device.",
+            true,
+          );
+        }
+      } else if (
+        event === "SIGNED_IN" &&
+        cloud.user?.id &&
+        session?.user?.id &&
+        cloud.user.id !== session.user.id
+      ) {
+        showLogin();
+
+        setAuthMessage(
+          "Account changed in another tab. Refresh to load its budgets.",
+          true,
+        );
+      }
+    });
+
+    const { data, error } = await cloud.client.auth.getSession();
+
+    if (error) throw error;
+
+    authSubmit.disabled = false;
+
+    if (data.session) {
+      await loadAccount();
+    } else {
+      showLogin();
+    }
+  } catch (error) {
+    console.error("Startup error:", error);
+
+    cloud.ready = false;
+
+    document.body.classList.remove("auth-pending");
+
+    document.body.classList.add("auth-locked");
+
+    authScreen.hidden = false;
+    hideStartupScreen();
+
+    authSubmit.disabled = !cloud.client?.auth;
+
+    setAuthMessage(error.message, true);
+  }
+}
+
+void initializeCloud();
+``````
+
