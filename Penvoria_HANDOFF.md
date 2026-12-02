@@ -9826,3 +9826,2172 @@ Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16
 })();
 ``````
 
+### `recurring-groups.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/recurring-groups.js)
+
+``````javascript
+"use strict";
+/* Display-only classification; does not change recurring templates or payments. */
+(() => {
+  const DEFS = [
+    {
+      key: "bills", title: "Bills & Payments",
+      description: "Monthly bill templates. Record actual payments in the schedule above.",
+      empty: "No monthly bill templates yet."
+    },
+    {
+      key: "income", title: "Expected Income",
+      description: "Recurring planned income. Record received amounts separately in Planning.",
+      empty: "No recurring income plans yet."
+    },
+    {
+      key: "savings", title: "Planned Savings",
+      description: "Recurring savings goals. Actual transfers are tracked separately in Planning.",
+      empty: "No recurring savings plans yet."
+    },
+    {
+      key: "allocations", title: "Other Allocations",
+      description: "Recurring Needs budgets, including bills saved as Needs. Edit a template to Monthly bill (Needs plan) to track payments.",
+      empty: "No recurring Needs allocations yet."
+    }
+  ];
+  function groupKey(type) {
+    if (type === "expenses") return "bills";
+    if (type === "income") return "income";
+    if (type === "savings") return "savings";
+    return "allocations";
+  }
+  function groupRecurringTemplates(templates) {
+    const groups = DEFS.map(def => ({ ...def, items: [] }));
+    const lookup = Object.fromEntries(groups.map(group => [group.key, group]));
+    for (const template of Array.isArray(templates) ? templates : []) {
+      if (!template || typeof template !== "object") continue;
+      lookup[groupKey(template.entry_type)].items.push(template);
+    }
+    return groups;
+  }
+  const api = { groupKey, groupRecurringTemplates };
+  if (typeof window !== "undefined") window.PenvoriaRecurringGroups = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})();
+``````
+
+### `recurring.css`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/recurring.css)
+
+``````css
+/* Penvoria v1.1 — recurring transaction review */
+.pr-shortcut {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+.pr-shortcut h2 { margin-bottom: 4px; }
+.pr-panel .panel-head { flex-wrap: wrap; gap: 12px; }
+.pr-list { display: grid; gap: 12px; margin: 18px 0; }
+.pr-item {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.pr-item-top { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.pr-item-top strong { display: block; margin-bottom: 4px; }
+.pr-item-top p { color: var(--muted); margin: 0 0 4px; }
+.pr-item-top small { color: var(--text); }
+.pr-status {
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.pr-status.pr-ready { background: var(--accent2); color: var(--accent); }
+.pr-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+.pr-actions button { min-height: 38px; }
+.pr-editor {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 18px;
+  margin-top: 16px;
+}
+.pr-editor h3 { margin-bottom: 12px; }
+.pr-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.pr-fields label { display: grid; gap: 5px; color: var(--text); font-weight: 600; }
+.pr-fields input, .pr-fields select {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 16px;
+}
+.pr-note { color: var(--muted); font-size: 13px; margin: 12px 0; }
+.pr-error {
+  margin: 12px 0;
+  padding: 11px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 9px;
+  color: var(--danger);
+}
+@media (max-width: 700px) {
+  .pr-fields { grid-template-columns: minmax(0, 1fr); }
+  .pr-item-top { flex-direction: column; }
+  .pr-status { align-self: flex-start; }
+  .pr-actions { width: 100%; }
+  .pr-actions button { flex: 1 1 auto; }
+}
+
+
+/* Penvoria v1.4 — read-only bill schedule */
+.ub-panel { margin: 0 0 18px; }
+.ub-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; align-items: flex-start; }
+.ub-head h2 { margin-bottom: 4px; }
+.ub-list { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 8px; }
+.ub-item { display: flex; justify-content: space-between; gap: 16px; align-items: center; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.ub-item-text, .ub-item-meta { display: grid; gap: 5px; }
+.ub-item-text strong, .ub-item-meta strong { overflow-wrap: anywhere; }
+.ub-item-text small { color: var(--muted); }
+.ub-item-meta { text-align: right; justify-items: end; }
+.ub-status { font-size: 12px; color: var(--muted); }
+.ub-status[data-timing="due-today"] { color: var(--accent); font-weight: 700; }
+.ub-empty { margin: 14px 0 0; color: var(--muted); }
+.ub-disclaimer { margin-bottom: 0; }
+@media (max-width: 700px) {
+  .ub-head .secondary { width: 100%; }
+  .ub-item { align-items: flex-start; }
+  .ub-item-meta { min-width: 105px; }
+}
+
+
+/* v1.4 Phase 2 — explicit linked payment controls */
+.ub-item--full { display: block; }
+.ub-item-main { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; }
+.ub-item-text small { display: block; }
+.ub-controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ub-controls button { min-height: 38px; }
+.ub-status[data-timing="paid"], .ub-status[data-timing="partial"] { color: var(--accent); font-weight: 700; }
+.ub-status[data-timing="overdue"] { color: var(--danger); font-weight: 700; }
+.ub-payment-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
+.ub-payment-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.ub-payment-list li span { font-size: 13px; overflow-wrap: anywhere; }
+.ub-linker { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
+.ub-linker p { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+.ub-linker label { display: block; margin: 0 0 6px; font-weight: 600; }
+.ub-linker select { width: 100%; padding: 9px; min-height: 42px; font-size: 16px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 9px; }
+@media (max-width: 700px) {
+  .ub-controls button { flex: 1 1 auto; }
+  .ub-payment-list li { align-items: flex-start; }
+  .ub-payment-list li button { flex: 0 0 auto; }
+}
+
+
+/* v1.4 — grouped recurring template management */
+.pr-groups { display: grid; gap: 20px; margin-top: 18px; }
+.pr-group { min-width: 0; }
+.pr-group-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 10px; }
+.pr-group-heading h3 { margin: 0 0 5px; font-size: 17px; }
+.pr-group-heading .panel-sub { margin: 0; max-width: 650px; line-height: 1.5; }
+.pr-group-count { flex-shrink: 0; font-size: 12px; color: var(--muted); padding: 5px 9px; border: 1px solid var(--border); border-radius: 999px; }
+.pr-group .pr-list { margin: 0; }
+.pr-group-empty { border: 1px dashed var(--border); border-radius: 11px; padding: 14px 16px; color: var(--muted); font-size: 13px; margin: 0; }
+@media (max-width: 700px) {
+  .pr-groups { gap: 22px; }
+  .pr-group-heading { flex-direction: column; gap: 7px; }
+  .pr-group-count { align-self: flex-start; }
+}
+``````
+
+### `recurring.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/recurring.js)
+
+``````javascript
+"use strict";
+
+/*
+  Penvoria v1.1 — Recurring Transactions
+
+  Recurring bills create monthly Needs allocations.
+  Actual payments are recorded separately in Spending.
+  Nothing is added automatically.
+*/
+
+(() => {
+  const root = document.getElementById("app");
+
+  const types = ["income", "needs", "savings", "expenses"];
+
+  const labels = {
+    income: "Planned income",
+    needs: "Needs allocation",
+    savings: "Planned savings",
+    expenses: "Monthly bill (Needs plan)",
+  };
+
+  let templates = [];
+  let loaded = false;
+  let errorText = "";
+  let busy = false;
+  let selectedId = "closed";
+  let linkingId = null;
+  let ownerId = null;
+  let generation = 0;
+  let recurringRefreshRunning = false;
+  let lastRecurringCheckAt = 0;
+
+  const hasAccess = () =>
+    window.penvoriaCloud?.ready && window.penvoriaCloud?.user?.id === ownerId;
+
+  function reset() {
+    generation++;
+    ownerId = null;
+    templates = [];
+    loaded = false;
+    errorText = "";
+    busy = false;
+    selectedId = "closed";
+    linkingId = null;
+
+    if (view === "recurring") {
+      view = "dashboard";
+    }
+  }
+
+  function setError(message) {
+    errorText = message || "Unexpected recurring-template error.";
+
+    const alert = root.querySelector("#pr-error");
+
+    if (view === "recurring" && alert) {
+      alert.textContent = errorText;
+      alert.hidden = false;
+    } else if (view === "recurring" && hasAccess()) {
+      render();
+    }
+  }
+
+  function clientTable() {
+    return window.penvoriaCloud.client.from("recurring_templates");
+  }
+
+  async function loadForUser(userId) {
+    const token = ++generation;
+
+    ownerId = userId;
+    templates = [];
+    loaded = false;
+    errorText = "";
+
+    if (view === "recurring") {
+      render();
+    }
+
+    try {
+      const { data: rows, error } = await clientTable()
+        .select(
+          "id,user_id,entry_type,title," +
+            "category,custom_category,amount," +
+            "day_of_month,start_month,active",
+        )
+        .eq("user_id", userId)
+        .order("created_at", {
+          ascending: true,
+        });
+
+      if (error) throw error;
+
+      if (token !== generation || !hasAccess()) {
+        return;
+      }
+
+      templates = rows || [];
+      loaded = true;
+    } catch (error) {
+      if (token !== generation) return;
+
+      loaded = false;
+
+      errorText = "Unable to load recurring templates: " + error.message;
+
+      console.error("Penvoria recurring load error:", error);
+    }
+
+    if ((view === "recurring" || view === "dashboard") && hasAccess()) {
+      render();
+    }
+  }
+
+  const safe = (value) => escapeHtml(value == null ? "" : value);
+
+  function monthDate(monthKey, dayNumber) {
+    const year = Number(monthKey.slice(0, 4));
+    const m = Number(monthKey.slice(5, 7));
+
+    const last = new Date(year, m, 0).getDate();
+
+    const day = Math.min(Math.max(1, Number(dayNumber)), last);
+
+    return monthKey + "-" + String(day).padStart(2, "0");
+  }
+
+  function categoryRecord(template) {
+    return {
+      category: template.category,
+
+      customCategory: template.custom_category || template.customCategory || "",
+
+      title: template.title,
+    };
+  }
+
+  function sameCategory(a, b) {
+    return (
+      categoryName(a, "needs") === categoryName(categoryRecord(b), "needs")
+    );
+  }
+
+  /*
+    A recurring bill is a planned allocation,
+    not an automatically recorded expense.
+  */
+  function targetTypeFor(template) {
+    return template.entry_type === "expenses" ? "needs" : template.entry_type;
+  }
+
+  function duplicateReason(template) {
+    const targetType = targetTypeFor(template);
+
+    const list = data()[targetType] || [];
+
+    // Includes recurring items from older versions.
+    const alreadyAdded = types.some((type) =>
+      (data()[type] || []).some(
+        (item) => item.recurringTemplateId === template.id,
+      ),
+    );
+
+    if (alreadyAdded) {
+      return "Already added this month";
+    }
+
+    /*
+      Prevent duplicate category allocations,
+      including categories copied from last month.
+    */
+    if (
+      targetType === "needs" &&
+      list.some((item) => sameCategory(item, template))
+    ) {
+      return "Category already allocated";
+    }
+
+    /*
+      Avoid duplicate planned income/savings
+      with matching descriptions.
+    */
+    if (
+      ["income", "savings"].includes(targetType) &&
+      list.some(
+        (item) =>
+          String(item.title || "")
+            .trim()
+            .toLowerCase() ===
+          String(template.title || "")
+            .trim()
+            .toLowerCase(),
+      )
+    ) {
+      return "Matching plan already exists";
+    }
+
+    return "";
+  }
+
+  function statusOf(template) {
+    const startingMonth = String(template.start_month).slice(0, 7);
+
+    if (month < startingMonth) {
+      return "Not started";
+    }
+
+    const duplicate = duplicateReason(template);
+
+    if (duplicate) {
+      return duplicate;
+    }
+
+    if (!template.active) {
+      return "Paused";
+    }
+
+    return "Ready for review";
+  }
+
+  function currentTemplate() {
+    return templates.find((template) => template.id === selectedId) || null;
+  }
+
+  function categoriesHTML(selected = "Other / Custom") {
+    return CATEGORIES.map(
+      (category) => `
+      <option
+        value="${safe(category)}"
+        ${category === selected ? "selected" : ""}
+      >
+        ${safe(category)}
+      </option>
+    `,
+    ).join("");
+  }
+
+  function editorHTML() {
+    const template = currentTemplate();
+
+    return `
+      <form
+        id="pr-form"
+        class="pr-editor"
+        ${selectedId === "closed" ? "hidden" : ""}
+      >
+        <h3>
+          ${template ? "Edit recurring template" : "New recurring template"}
+        </h3>
+
+        <div class="pr-fields">
+          <label>
+            Transaction type
+
+            <select
+              name="entry_type"
+              id="pr-type"
+              required
+            >
+              ${types
+                .map(
+                  (type) => `
+                <option
+                  value="${type}"
+                  ${
+                    type === (template?.entry_type || "expenses")
+                      ? "selected"
+                      : ""
+                  }
+                >
+                  ${safe(labels[type])}
+                </option>
+              `,
+                )
+                .join("")}
+            </select>
+          </label>
+
+          <label>
+            Description
+
+            <input
+              name="title"
+              maxlength="80"
+              required
+              value="${safe(template?.title || "")}"
+              placeholder="e.g. Internet bill"
+            >
+          </label>
+
+          <label>
+            Amount (MVR)
+
+            <input
+              name="amount"
+              type="number"
+              inputmode="decimal"
+              min="0.01"
+              step="0.01"
+              required
+              value="${safe(template?.amount ?? "")}"
+            >
+          </label>
+
+          <label>
+            Day of month
+
+            <input
+              name="day_of_month"
+              type="number"
+              min="1"
+              max="31"
+              required
+              value="${safe(template?.day_of_month || 1)}"
+            >
+          </label>
+
+          <label>
+            Starting month
+
+            <input
+              name="start_month"
+              type="month"
+              required
+              value="${safe(
+                String(template?.start_month || month).slice(0, 7),
+              )}"
+            >
+          </label>
+
+          <label
+            id="pr-category-field"
+            class="pr-category-field"
+          >
+            Category
+
+            <select
+              name="category"
+              id="pr-category"
+            >
+              ${categoriesHTML(template?.category)}
+            </select>
+          </label>
+
+          <label
+            id="pr-custom-field"
+            class="pr-custom-field"
+          >
+            Custom category
+
+            <input
+              name="custom_category"
+              maxlength="60"
+              value="${safe(template?.custom_category || "")}"
+              placeholder="Category name"
+            >
+          </label>
+        </div>
+
+        <p class="pr-note">
+          Recurring bills are planned under Needs,
+          not recorded as paid. Add the actual
+          expense in Spending when you pay it.
+
+          Income and savings start with zero
+          received/transferred.
+        </p>
+
+        <div class="pr-actions">
+          <button
+            class="primary"
+            type="submit"
+            ${busy ? "disabled" : ""}
+          >
+            ${template ? "Save changes" : "Save template"}
+          </button>
+
+          <button
+            type="button"
+            class="secondary"
+            data-pr-close
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    `;
+  }
+
+  function rowHTML(template) {
+    const status = statusOf(template);
+
+    const ready = status === "Ready for review";
+
+    const when = monthDate(month, template.day_of_month);
+
+    const category = ["needs", "expenses"].includes(template.entry_type)
+      ? ` · ${safe(
+          categoryName(categoryRecord(template), template.entry_type),
+        )}`
+      : "";
+
+    const buttonLabel = ["needs", "expenses"].includes(template.entry_type)
+      ? "Add to Planning"
+      : "Add plan";
+
+    return `
+      <article class="pr-item">
+        <div class="pr-item-top">
+          <div>
+            <strong>
+              ${safe(template.title)}
+            </strong>
+
+            <p>
+              ${safe(labels[template.entry_type])}
+              ${category}
+            </p>
+
+            <small>
+              ${safe(when)} · ${money(template.amount)}
+            </small>
+          </div>
+
+          <span
+            class="pr-status ${ready ? "pr-ready" : ""}"
+          >
+            ${safe(status)}
+          </span>
+        </div>
+
+        <div class="pr-actions">
+          <button
+            class="primary"
+            data-pr-post="${safe(template.id)}"
+            ${ready && !busy ? "" : "disabled"}
+            type="button"
+          >
+            ${buttonLabel}
+          </button>
+
+          <button
+            class="secondary"
+            data-pr-edit="${safe(template.id)}"
+            ${busy ? "disabled" : ""}
+            type="button"
+          >
+            Edit
+          </button>
+
+          <button
+            class="secondary"
+            data-pr-toggle="${safe(template.id)}"
+            ${busy ? "disabled" : ""}
+            type="button"
+          >
+            ${template.active ? "Pause" : "Resume"}
+          </button>
+
+          <button
+            class="mini-btn danger"
+            data-pr-delete="${safe(template.id)}"
+            ${busy ? "disabled" : ""}
+            type="button"
+          >
+            Delete
+          </button>
+        </div>
+      </article>
+    `;
+  }
+
+  function upcomingBillsHTML(compact) {
+  if (!loaded || !hasAccess() || !window.PenvoriaUpcomingBills) return "";
+  const helper = window.PenvoriaUpcomingBills;
+  const schedule = helper.getSchedule(templates, month, helper.localToday(), data().expenses);
+  const todayKey = helper.localToday();
+  const showAlerts = compact && month === todayKey.slice(0, 7) &&
+    !!window.PenvoriaBillsCalendar;
+  const cal = window.PenvoriaBillsCalendar;
+  const upcomingMonth = showAlerts ? cal.shiftMonth(month, 1) : null;
+  // Access already-loaded monthly data without creating any new financial records.
+  const upcomingExpenses = upcomingMonth ? state.months?.[upcomingMonth]?.expenses || [] : [];
+  const nextSchedule = upcomingMonth ?
+    helper.getSchedule(templates, upcomingMonth, todayKey, upcomingExpenses) : null;
+  const overview = showAlerts ?
+    cal.overviewReminders(schedule.bills, nextSchedule?.bills || [], todayKey, 3) : null;
+  const visible = compact ? (overview?.current || schedule.bills.slice(0, 3)) : schedule.bills;
+  const extra = schedule.count - visible.length;
+  const alertById = new Map((overview?.alerts || []).map(bill =>
+    [bill.id + "|" + bill.dueDate, bill]));
+  const alertText = bill => {
+    const reminder = alertById.get(bill.id + "|" + bill.dueDate);
+    if (!reminder) return "";
+    if (reminder.daysUntil < 0) {
+      const days = Math.abs(reminder.daysUntil);
+      return "Overdue by " + days + " day" + (days === 1 ? "" : "s");
+    }
+    if (reminder.daysUntil === 0) return "Due today";
+    if (reminder.daysUntil === 1) return "Due tomorrow";
+    return "Due in " + reminder.daysUntil + " days";
+  };
+  function linkEditor(bill) {
+    if (compact || linkingId !== bill.id) return "";
+    const eligible = data().expenses.filter(x =>
+      x && x.id && !x.recurringTemplateId && String(x.date||"").startsWith(month+"-") &&
+      Number.isFinite(Number(x.amount)) && Number(x.amount)>0
+    );
+    return `
+      <div class="ub-linker">
+        <p>Select an expense already saved under Spending. This does not add another expense.</p>
+        ${eligible.length ? `
+          <label for="ub-link-expense">Existing expense</label>
+          <select id="ub-link-expense">
+            ${eligible.map(x=>`<option value="${safe(x.id)}">${safe(x.date)} · ${safe(x.title)} · ${money(x.amount)}</option>`).join("")}
+          </select>
+          <div class="ub-controls">
+            <button class="primary" type="button" data-bill-link-save="${safe(bill.id)}">Link expense</button>
+            <button class="secondary" type="button" data-bill-link-cancel>Cancel</button>
+          </div>
+        ` : `
+          <p>No available unlinked expenses in this month. You can record a payment instead.</p>
+          <button class="secondary" type="button" data-bill-link-cancel>Close</button>
+        `}
+      </div>
+    `;
+  }
+  function itemHTML(bill) {
+    const label = bill.status==="paid" ? "Paid" :
+      bill.status==="partial" ? (bill.timing==="date-passed" ? "Partial · past due" : "Partially paid") :
+      bill.status==="overdue" ? "Overdue" :
+      bill.status==="due-today" ? "Due today" : "Upcoming";
+    const payments = compact ? [] : helper.linkedPayments(data().expenses,bill.id,month);
+    const dueNote = compact && showAlerts ? alertText(bill) : "";
+    return `
+      <li class="ub-item ${compact ? "" : "ub-item--full"}">
+        <div class="ub-item-main">
+          <div class="ub-item-text">
+            <strong>${safe(bill.title)}</strong>
+            <small>Due <time datetime="${safe(bill.dueDate)}">${safe(bill.dueDate)}</time></small>
+            ${dueNote ? `<small class="ub-alert-note">${safe(dueNote)}</small>` : ""}
+            <small>${money(bill.recorded)} recorded · ${money(bill.remaining)} remaining</small>
+          </div>
+          <div class="ub-item-meta">
+            <strong>${money(bill.amount)}</strong>
+            <span class="ub-status" data-timing="${safe(bill.status)}">${safe(label)}</span>
+          </div>
+        </div>
+        ${compact ? "" : `
+          <div class="ub-controls">
+            ${bill.status === "paid" ? "" : `
+              <button class="primary" type="button" data-bill-record="${safe(bill.id)}">Record payment</button>
+              <button class="secondary" type="button" data-bill-link-open="${safe(bill.id)}">Link existing expense</button>
+            `}
+          </div>
+          ${payments.length ? `
+            <ul class="ub-payment-list">
+              ${payments.map(x=>`
+                <li><span>${safe(x.title)} · ${money(x.amount)} · ${safe(x.date)}</span>
+                  <button class="mini-btn" type="button" data-bill-unlink="${safe(bill.id)}"
+                    data-expense-id="${safe(x.id)}">Unlink</button>
+                </li>`).join("")}
+            </ul>
+          ` : ""}
+          ${linkEditor(bill)}
+        `}
+      </li>
+    `;
+  }
+  return `
+    <section class="panel ub-panel" aria-label="Upcoming bills schedule">
+      <div class="ub-head">
+        <div>
+          <h2>Upcoming bills & payments</h2>
+          <p class="panel-sub">${schedule.count} bill(s) for ${safe(monthLabel(month))}
+            · ${money(schedule.total)} planned · ${money(schedule.recorded)} recorded
+            · ${money(schedule.remaining)} remaining</p>
+          ${overview?.alerts.length ? `<p class="ub-attention" role="status">
+            ${overview.alerts.length} bill(s) overdue or due within 7 days
+          </p>` : ""}
+        </div>
+        ${compact ? '<button class="secondary" type="button" data-pr-open>View recurring bills</button>' : ""}
+      </div>
+      ${schedule.count ? `<ul class="ub-list">${visible.map(itemHTML).join("")}</ul>` :
+        '<p class="ub-empty">No active recurring bills scheduled for this month.</p>'}
+      ${extra > 0 ? `<p class="pr-note">+ ${extra} more bill(s) on Recurring.</p>` : ""}
+      ${overview?.nextMonth.length ? `
+        <div class="ub-next-month">
+          <h3>Due soon next month</h3>
+          <ul class="ub-list">${overview.nextMonth.map(itemHTML).join("")}</ul>
+        </div>
+      ` : ""}
+      <p class="pr-note ub-disclaimer">
+        Only linked Spending expenses count as payments.
+        Record payment creates an expense only after you save its form.
+        Link and Unlink never change expense amounts. Check cloud sync before switching devices.
+      </p>
+    </section>
+  `;
+}
+
+  function groupedTemplatesHTML() {
+  const groups = window.PenvoriaRecurringGroups?.groupRecurringTemplates(templates);
+  if (!groups) return "";
+  return [
+    '<div class="pr-groups" aria-label="Recurring template groups">',
+    ...groups.map((group) => `
+      <section class="pr-group" aria-labelledby="pr-group-${safe(group.key)}">
+        <div class="pr-group-heading">
+          <div>
+            <h3 id="pr-group-${safe(group.key)}">${safe(group.title)}</h3>
+            <p class="panel-sub">${safe(group.description)}</p>
+          </div>
+          <span class="pr-group-count">${group.items.length}
+            ${group.items.length === 1 ? "template" : "templates"}</span>
+        </div>
+        ${group.items.length
+          ? `<div class="pr-list">${group.items.map(rowHTML).join("")}</div>`
+          : `<p class="pr-group-empty">${safe(group.empty)}</p>`}
+      </section>
+    `),
+    '</div>',
+  ].join("");
+}
+
+  function recurringHTML() {
+    if (!hasAccess()) {
+      return `
+        <section class="panel">
+          <h2>Recurring transactions</h2>
+
+          <p class="panel-sub">
+            Sign in to manage your recurring templates.
+          </p>
+        </section>
+      `;
+    }
+
+    return `
+      <section class="panel pr-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Recurring transactions</h2>
+
+            <p class="panel-sub">
+              Review templates for
+              ${safe(monthLabel(month))}.
+
+              Nothing is recorded automatically.
+            </p>
+          </div>
+
+          <div class="pr-actions">
+            <button
+              type="button"
+              class="secondary"
+              data-pr-refresh
+              ${busy ? "disabled" : ""}
+            >
+              Refresh
+            </button>
+
+            <button
+              type="button"
+              class="primary"
+              data-pr-new
+              ${busy ? "disabled" : ""}
+            >
+              + New template
+            </button>
+          </div>
+        </div>
+
+        ${upcomingBillsHTML(false)}
+
+        <p
+          id="pr-error"
+          class="pr-error"
+          role="alert"
+          ${errorText ? "" : "hidden"}
+        >
+          ${safe(errorText)}
+        </p>
+
+        ${
+          loaded
+            ? `
+              <p class="pr-note">
+                ${templates.length} saved template(s)
+                · Showing selected month:
+                ${safe(monthLabel(month))}
+              </p>
+            `
+            : errorText
+              ? ""
+              : `
+                <p class="pr-note">
+                  Loading templates…
+                </p>
+              `
+        }
+
+        ${loaded ? groupedTemplatesHTML() : ""}
+
+        ${loaded && selectedId !== "closed" ? editorHTML() : ""}
+      </section>
+    `;
+  }
+
+  /*
+    Preserve the rendering features installed
+    by app.js and features.js.
+  */
+  const previousRender = render;
+
+  viewNames.recurring = "Recurring transactions";
+
+  render = function (...args) {
+    const result = previousRender(...args);
+
+    if (view === "recurring") {
+      root.innerHTML = recurringHTML();
+
+      const typeField = root.querySelector("#pr-type");
+
+      if (typeField) {
+        updateFields();
+      }
+    } else if (view === "dashboard" && hasAccess()) {
+      root.insertAdjacentHTML("afterbegin", upcomingBillsHTML(true));
+    } else if (view === "planning") {
+      root.insertAdjacentHTML(
+        "afterbegin",
+        `
+          <section class="panel pr-shortcut">
+            <div>
+              <h2>Recurring transactions</h2>
+
+              <p class="panel-sub">
+                Review monthly bills and allocations.
+                Record actual payments later in Spending.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              class="secondary"
+              data-pr-open
+            >
+              Review recurring transactions
+            </button>
+          </section>
+        `,
+      );
+    }
+
+    return result;
+  };
+
+  function updateFields() {
+    const form = root.querySelector("#pr-form");
+
+    if (!form) return;
+
+    const entryType = form.elements.namedItem("entry_type").value;
+
+    const usesCategory = ["needs", "expenses"].includes(entryType);
+
+    const categoryRow = form.querySelector("#pr-category-field");
+
+    categoryRow.hidden = !usesCategory;
+
+    const isCustom =
+      form.elements.namedItem("category").value === "Other / Custom";
+
+    const customRow = form.querySelector("#pr-custom-field");
+
+    customRow.hidden = !usesCategory || !isCustom;
+
+    form.elements.namedItem("custom_category").required =
+      usesCategory && isCustom;
+  }
+
+  async function refresh() {
+    if (!hasAccess() || busy) return;
+
+    await loadForUser(ownerId);
+  }
+
+  async function saveTemplate(form) {
+    if (!hasAccess() || busy || !navigator.onLine) {
+      setError(
+        "An internet connection is required " + "to save recurring templates.",
+      );
+      return;
+    }
+
+    const fields = new FormData(form);
+
+    const entryType = String(fields.get("entry_type") || "");
+
+    const title = String(fields.get("title") || "").trim();
+
+    const amountText = String(fields.get("amount") || "").trim();
+
+    const amount = Number(amountText);
+
+    const day = Number(fields.get("day_of_month"));
+
+    const start = String(fields.get("start_month") || "");
+
+    const category = String(fields.get("category") || "Other / Custom");
+
+    const custom = String(fields.get("custom_category") || "").trim();
+
+    const valid =
+      types.includes(entryType) &&
+      title.length > 0 &&
+      title.length <= 80 &&
+      Number.isFinite(amount) &&
+      amount >= 0.01 &&
+      amount <= 999999999999.99 &&
+      /^\d+(?:\.\d{1,2})?$/.test(amountText) &&
+      Number.isInteger(day) &&
+      day >= 1 &&
+      day <= 31 &&
+      /^\d{4}-(0[1-9]|1[0-2])$/.test(start) &&
+      (!["needs", "expenses"].includes(entryType) ||
+        (CATEGORIES.includes(category) &&
+          (category !== "Other / Custom" || custom.length > 0)));
+
+    if (!valid) {
+      setError(
+        "Check the type, amount, category, " + "day and starting month.",
+      );
+      return;
+    }
+
+    const old = currentTemplate();
+
+    const row = {
+      entry_type: entryType,
+
+      title,
+
+      amount: Math.round(amount * 100) / 100,
+
+      day_of_month: day,
+
+      start_month: start + "-01",
+
+      category: ["needs", "expenses"].includes(entryType)
+        ? category
+        : "Other / Custom",
+
+      custom_category:
+        ["needs", "expenses"].includes(entryType) &&
+        category === "Other / Custom"
+          ? custom
+          : null,
+    };
+
+    const userId = ownerId;
+    const token = generation;
+
+    busy = true;
+    let saved = false;
+
+    try {
+      let result;
+
+      if (old) {
+        result = await clientTable()
+          .update(row)
+          .eq("user_id", userId)
+          .eq("id", old.id)
+          .select()
+          .single();
+      } else {
+        result = await clientTable()
+          .insert({
+            ...row,
+            user_id: userId,
+          })
+          .select()
+          .single();
+      }
+
+      if (result.error) {
+        throw result.error;
+      }
+
+      if (token !== generation || !hasAccess()) {
+        return;
+      }
+
+      const item = result.data;
+
+      const index = templates.findIndex((template) => template.id === item.id);
+
+      if (index >= 0) {
+        templates[index] = item;
+      } else {
+        templates.push(item);
+      }
+
+      selectedId = "closed";
+      errorText = "";
+      saved = true;
+    } catch (error) {
+      if (token === generation) {
+        setError("Could not save template: " + error.message);
+      }
+    } finally {
+      if (token === generation) {
+        busy = false;
+
+        if (saved && view === "recurring") {
+          render();
+        } else {
+          root
+            .querySelector('#pr-form button[type="submit"]')
+            ?.removeAttribute("disabled");
+        }
+      }
+    }
+  }
+
+  async function modifyTemplate(id, operation) {
+    if (!hasAccess() || busy || !navigator.onLine) {
+      setError("Connect to the internet " + "before changing templates.");
+      return;
+    }
+
+    const template = templates.find((item) => item.id === id);
+
+    if (!template) return;
+
+    if (
+      operation === "delete" &&
+      !confirm(
+        `Delete recurring template “${template.title}”? ` +
+          "Existing recorded entries will be kept.",
+      )
+    ) {
+      return;
+    }
+
+    const token = generation;
+    const userId = ownerId;
+
+    busy = true;
+
+    try {
+      const result =
+        operation === "delete"
+          ? await clientTable()
+              .delete()
+              .eq("user_id", userId)
+              .eq("id", id)
+              .select("id")
+          : await clientTable()
+              .update({
+                active: !template.active,
+              })
+              .eq("user_id", userId)
+              .eq("id", id)
+              .select()
+              .single();
+
+      if (result.error) {
+        throw result.error;
+      }
+
+      if (token !== generation || !hasAccess()) {
+        return;
+      }
+
+      if (operation === "delete") {
+        if (!result.data?.length) {
+          throw new Error("Template was not found.");
+        }
+
+        templates = templates.filter((item) => item.id !== id);
+      } else {
+        templates = templates.map((item) =>
+          item.id === id ? result.data : item,
+        );
+      }
+
+      selectedId = "closed";
+      errorText = "";
+    } catch (error) {
+      if (token === generation) {
+        errorText = "Could not change template: " + error.message;
+      }
+    } finally {
+      if (token === generation) {
+        busy = false;
+
+        if (view === "recurring") {
+          render();
+        }
+      }
+    }
+  }
+
+  /*
+    Confirming an expense-type recurring template
+    creates a Needs allocation, not a payment.
+  */
+  function postTemplate(id) {
+    if (!hasAccess() || !loaded || busy) {
+      return;
+    }
+
+    const template = templates.find((item) => item.id === id);
+
+    if (!template || statusOf(template) !== "Ready for review") {
+      return;
+    }
+
+    const targetMonth = month;
+
+    const targetType = targetTypeFor(template);
+
+    const dueDate = monthDate(targetMonth, template.day_of_month);
+
+    const isBill = template.entry_type === "expenses";
+
+    const action = isBill
+      ? "Plan recurring bill"
+      : "Add planned " + labels[template.entry_type].toLowerCase();
+
+    const details = isBill
+      ? "This creates a Needs allocation only. " +
+        "Record the payment separately " +
+        "in Spending when paid."
+      : "This creates a planned entry, " + "not an actual payment.";
+
+    const approved = confirm(
+      `${action} “${template.title}” ` +
+        `for ${monthLabel(targetMonth)}?\n\n` +
+        `Amount: ${money(template.amount)}\n` +
+        `Scheduled: ${dueDate}\n\n` +
+        details,
+    );
+
+    if (!approved) return;
+
+    // Recheck after confirmation.
+    if (
+      !hasAccess() ||
+      month !== targetMonth ||
+      statusOf(template) !== "Ready for review"
+    ) {
+      return;
+    }
+
+    const record = {
+      id: makeId(),
+
+      recurringTemplateId: template.id,
+
+      amount: Number(template.amount),
+
+      title: template.title,
+    };
+
+    if (targetType === "needs") {
+      record.category = template.category;
+
+      if (template.category === "Other / Custom") {
+        record.customCategory = template.custom_category;
+      }
+
+      record.title = categoryName(record, "needs");
+
+      if (isBill) {
+        record.recurringBillName = template.title;
+
+        record.recurringDueDate = dueDate;
+      }
+    } else {
+      record.date = dueDate;
+    }
+
+    if (targetType === "income") {
+      record.received = 0;
+    }
+
+    if (targetType === "savings") {
+      record.transferred = 0;
+    }
+
+    /*
+      Only add the planned allocation.
+
+      Actual spending is recorded later by
+      the user through the Spending page.
+    */
+    data()[targetType].push(record);
+
+    save();
+    render();
+  }
+
+  function canTrackPayment() {
+  const c = window.penvoriaCloud;
+  return !!(loaded && hasAccess() && !busy && navigator.onLine &&
+    !c.recoveryError && !c.conflicts?.size && !c.drafts?.[month]);
+}
+
+  function paymentBill(id) {
+  if (!canTrackPayment()) return null;
+  const api=window.PenvoriaUpcomingBills;
+  if (!api) return null;
+  return api.getSchedule(templates,month,api.localToday(),data().expenses)
+    .bills.find(b=>b.id===id) || null;
+}
+
+  function canRecordPayment(id) {
+  const b=paymentBill(id);
+  return !!(b && b.status!=="paid");
+}
+
+  function paymentBlocked() {
+  setError("Wait for 'All changes saved' and a working connection, or resolve any sync conflict, before tracking bill payments.");
+}
+
+  function recordBillPayment(id) {
+  const b=paymentBill(id);
+  if (!b || b.status==="paid") {paymentBlocked();return;}
+  const t=templates.find(x=>x.id===id);
+  if (!t) return;
+  const today=window.PenvoriaUpcomingBills.localToday();
+  const date=today.startsWith(month+"-")?today:b.dueDate;
+  linkingId=null;
+  openModal("expenses",null,{bill:{
+    id:t.id,title:t.title,category:t.category,customCategory:t.custom_category||"",
+    amount:b.remaining,date
+  }});
+}
+
+  function beginLink(id) {
+  if (!canRecordPayment(id)) {paymentBlocked();return;}
+  linkingId=id;
+  selectedId="closed";
+  render();
+}
+
+  function linkExistingExpense(id) {
+  const b=paymentBill(id);
+  if (!b || b.status==="paid" || linkingId!==id) {paymentBlocked();return;}
+  const picked=root.querySelector("#ub-link-expense")?.value;
+  const expense=data().expenses.find(x=>x.id===picked);
+  if (!expense || expense.recurringTemplateId || !String(expense.date||"").startsWith(month+"-") ||
+      !Number.isFinite(Number(expense.amount)) || Number(expense.amount)<=0) return;
+  if (!confirm(`Link recorded expense "${expense.title}" (${money(expense.amount)}) to "${b.title}"?\n\nNo expense will be created or modified in amount.`)) return;
+  if (!canRecordPayment(id) || expense.recurringTemplateId) {paymentBlocked();return;}
+  expense.recurringTemplateId=id;
+  linkingId=null;
+  errorText="";
+  save();
+  render();
+}
+
+  function unlinkExpense(billId,expenseId) {
+  if (!canTrackPayment()) {paymentBlocked();return;}
+  const expense=data().expenses.find(x=>x.id===expenseId && x.recurringTemplateId===billId);
+  if (!expense) return;
+  if (!confirm(`Unlink "${expense.title}" from this bill?\n\nThe expense stays in Spending with the same amount.`)) return;
+  if (!canTrackPayment() || expense.recurringTemplateId!==billId) {paymentBlocked();return;}
+  delete expense.recurringTemplateId;
+  linkingId=null;
+  errorText="";
+  save();
+  render();
+}
+
+  root.addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+
+    if (!button) return;
+
+    if (button.hasAttribute("data-pr-open")) {
+      view = "recurring";
+      selectedId = "closed";
+      render();
+      return;
+    }
+
+    if (view !== "recurring") return;
+
+    if (button.dataset.billRecord) {
+      recordBillPayment(button.dataset.billRecord);
+      return;
+    }
+    if (button.dataset.billLinkOpen) {
+      beginLink(button.dataset.billLinkOpen);
+      return;
+    }
+    if (button.hasAttribute("data-bill-link-cancel")) {
+      linkingId = null;
+      render();
+      return;
+    }
+    if (button.dataset.billLinkSave) {
+      linkExistingExpense(button.dataset.billLinkSave);
+      return;
+    }
+    if (button.dataset.billUnlink) {
+      unlinkExpense(button.dataset.billUnlink, button.dataset.expenseId);
+      return;
+    }
+
+    if (button.hasAttribute("data-pr-new")) {
+      selectedId = null;
+      render();
+    } else if (button.hasAttribute("data-pr-close")) {
+      selectedId = "closed";
+      render();
+    } else if (button.hasAttribute("data-pr-refresh")) {
+      void refresh();
+    } else if (button.dataset.prEdit) {
+      selectedId = button.dataset.prEdit;
+
+      render();
+    } else if (button.dataset.prPost) {
+      postTemplate(button.dataset.prPost);
+    } else if (button.dataset.prToggle) {
+      void modifyTemplate(button.dataset.prToggle, "toggle");
+    } else if (button.dataset.prDelete) {
+      void modifyTemplate(button.dataset.prDelete, "delete");
+    }
+  });
+
+  root.addEventListener("change", (event) => {
+    if (
+      view === "recurring" &&
+      (event.target.id === "pr-type" || event.target.id === "pr-category")
+    ) {
+      updateFields();
+    }
+  });
+
+  root.addEventListener("submit", (event) => {
+    if (view === "recurring" && event.target.id === "pr-form") {
+      event.preventDefault();
+
+      void saveTemplate(event.target);
+    }
+  });
+
+  // Pull changed templates without changing monthly financial records.
+  // Keep locally open editors and any mutation in progress untouched.
+  async function syncRecurringTemplates() {
+    if (!hasAccess() || !loaded || !navigator.onLine ||
+        document.hidden || busy || recurringRefreshRunning ||
+        selectedId !== "closed") return;
+
+    const accountId = ownerId;
+    const token = generation;
+    const snapshot = JSON.stringify(templates);
+    recurringRefreshRunning = true;
+    lastRecurringCheckAt = Date.now();
+
+    try {
+      const { data: rows, error } = await clientTable()
+        .select(
+          "id,user_id,entry_type,title," +
+          "category,custom_category,amount," +
+          "day_of_month,start_month,active"
+        )
+        .eq("user_id", accountId)
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+
+      // An account switch, manual load, form open, or local
+      // edit takes priority over the background response.
+      if (token !== generation || ownerId !== accountId ||
+          !hasAccess() || busy || selectedId !== "closed" ||
+          JSON.stringify(templates) !== snapshot) return;
+
+      const latest = rows || [];
+      if (JSON.stringify(latest) !== snapshot) {
+        templates = latest;
+        errorText = "";
+        if (view === "recurring" || view === "dashboard") render();
+      }
+    } catch (error) {
+      console.warn("Penvoria recurring refresh failed:", error);
+    } finally {
+      recurringRefreshRunning = false;
+    }
+  }
+
+  function checkRecurringOnReturn() {
+    if (Date.now() - lastRecurringCheckAt >= 60000) {
+      void syncRecurringTemplates();
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) checkRecurringOnReturn();
+  });
+  window.addEventListener("focus", checkRecurringOnReturn);
+  window.addEventListener("online", checkRecurringOnReturn);
+  setInterval(checkRecurringOnReturn, 60000);
+
+  window.PenvoriaRecurring = {
+    loadForUser,
+    reset,
+    syncRecurringTemplates,
+    canRecordPayment,
+    getMonthBillSchedule(monthKey) {
+      if (!loaded || !hasAccess() || !window.PenvoriaUpcomingBills ||
+          !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) return null;
+
+      // Read existing monthly data without creating or changing a budget month.
+      const expenses = state.months?.[monthKey]?.expenses || [];
+      const helper = window.PenvoriaUpcomingBills;
+      return helper.getSchedule(templates, monthKey, helper.localToday(), expenses);
+    },
+  };
+})();
+``````
+
+### `report-range.js`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/report-range.js)
+
+``````javascript
+"use strict";
+
+// Penvoria v1.1: month-scoped CSV/PDF reports.
+// JSON backup continues to use the original export.js handler.
+(() => {
+  const format = document.getElementById("exportFormat");
+  const originalButton = document.getElementById("exportReportBtn");
+  const container = document.querySelector(".export-controls");
+  if (!format || !originalButton || !container) return;
+
+  const scope = document.createElement("div");
+  scope.className = "report-range-controls";
+  scope.innerHTML = `
+    <label class="report-scope-label">
+      <span class="sr-only">Report period</span>
+      <select id="reportScope" aria-label="Report period">
+        <option value="selected">Selected month</option>
+        <option value="range">Month range</option>
+        <option value="all">All loaded months</option>
+      </select>
+    </label>
+    <label class="report-month-label" id="reportFromLabel" hidden>
+      From <input id="reportFrom" type="month" aria-label="From month">
+    </label>
+    <label class="report-month-label" id="reportToLabel" hidden>
+      To <input id="reportTo" type="month" aria-label="To month">
+    </label>
+  `;
+  const reportButton = document.createElement("button");
+  reportButton.type = "button";
+  reportButton.id = "rangeExportBtn";
+  reportButton.className = "secondary backup-btn";
+  reportButton.textContent = "Export report";
+  container.append(scope, reportButton);
+
+  const period = scope.querySelector("#reportScope");
+  const from = scope.querySelector("#reportFrom");
+  const to = scope.querySelector("#reportTo");
+  const fromLabel = scope.querySelector("#reportFromLabel");
+  const toLabel = scope.querySelector("#reportToLabel");
+  const validMonth = (value) => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+
+  function updateControls() {
+    const isReport = format.value !== "json";
+    const isRange = isReport && period.value === "range";
+    scope.hidden = !isReport;
+    reportButton.hidden = !isReport;
+    originalButton.hidden = isReport;
+    fromLabel.hidden = !isRange;
+    toLabel.hidden = !isRange;
+  }
+  format.addEventListener("change", updateControls);
+  period.addEventListener("change", updateControls);
+  updateControls();
+
+  const amount = (n) => Number(n || 0).toFixed(2);
+  const types = ["income", "needs", "savings", "expenses"];
+  const normal = (raw) =>
+    Object.fromEntries(
+      types.map((type) => [type, Array.isArray(raw?.[type]) ? raw[type] : []]),
+    );
+
+  function selectedMonths() {
+    const all = Object.entries(state.months || {})
+      .filter(
+        ([key, raw]) =>
+          validMonth(key) &&
+          types.some(
+            (type) => Array.isArray(raw?.[type]) && raw[type].length > 0,
+          ),
+      )
+      .sort(([a], [b]) => a.localeCompare(b));
+
+    const mode = period.value;
+    if (mode === "all") return all;
+    if (mode === "selected") return all.filter(([key]) => key === month);
+
+    const start = from.value;
+    const end = to.value;
+    if (!validMonth(start) || !validMonth(end) || start > end) {
+      throw new Error(
+        "Choose a valid From and To month (From must be earlier).",
+      );
+    }
+    return all.filter(([key]) => key >= start && key <= end);
+  }
+
+  function getReport() {
+    const months = selectedMonths();
+    if (!months.length) {
+      throw new Error("No recorded financial entries for the selected period.");
+    }
+    const summary = [];
+    const entries = [];
+
+    for (const [key, raw] of months) {
+      const record = normal(raw);
+      const t = totals(record);
+      summary.push([
+        key,
+        t.income,
+        t.incomeReceived,
+        t.needBudget,
+        t.savings,
+        t.savingsTransferred,
+        t.expenses,
+        t.cashRemainder,
+      ]);
+
+      for (const item of record.income) {
+        entries.push([
+          key,
+          "Income",
+          item.title || "Income",
+          "",
+          item.date || "",
+          item.amount,
+          item.received ?? item.amount,
+        ]);
+      }
+      for (const item of record.needs) {
+        entries.push([
+          key,
+          "Needs",
+          categoryName(item, "needs"),
+          categoryName(item, "needs"),
+          "",
+          item.amount,
+          "",
+        ]);
+      }
+      for (const item of record.savings) {
+        entries.push([
+          key,
+          "Savings",
+          item.title || "Savings",
+          "",
+          item.date || "",
+          item.amount,
+          item.transferred ?? 0,
+        ]);
+      }
+      for (const item of record.expenses) {
+        entries.push([
+          key,
+          "Expense",
+          item.title || "Expense",
+          categoryName(item, "expenses"),
+          item.date || "",
+          "",
+          item.amount,
+        ]);
+      }
+    }
+    const start = months[0][0];
+    const end = months[months.length - 1][0];
+    return { summary, entries, start, end };
+  }
+
+  function csvCell(value) {
+    let text = String(value ?? "");
+    // Protect spreadsheet readers against formulas in descriptions/categories.
+    if (/^[\s]*[=+@\-]/.test(text) && !/^-?\d+(?:\.\d+)?$/.test(text)) {
+      text = "'" + text;
+    }
+    return '"' + text.replace(/"/g, '""') + '"';
+  }
+
+  function makeCsv(report) {
+    const header1 = [
+      "Month",
+      "Planned income",
+      "Income received",
+      "Needs planned",
+      "Savings planned",
+      "Savings transferred",
+      "Expenses paid",
+      "Cash remainder",
+    ];
+    const header2 = [
+      "Month",
+      "Type",
+      "Description",
+      "Category",
+      "Date",
+      "Planned",
+      "Actual",
+    ];
+    const lines = [
+      ["Penvoria financial summary (MVR)"],
+      header1,
+      ...report.summary.map((row) => [row[0], ...row.slice(1).map(amount)]),
+      [],
+      ["Entries (MVR)"],
+      header2,
+      ...report.entries.map((row) =>
+        row.map((value, i) => (i >= 5 && value !== "" ? amount(value) : value)),
+      ),
+    ];
+    return (
+      "\uFEFF" + lines.map((row) => row.map(csvCell).join(",")).join("\r\n")
+    );
+  }
+
+  function makePdf(report) {
+    const PDF = window.jspdf?.jsPDF;
+    if (!PDF)
+      throw new Error("PDF library did not load. Try CSV or reload online.");
+    const pdf = new PDF({ orientation: "landscape" });
+    if (typeof pdf.autoTable !== "function") {
+      throw new Error("PDF tables library did not load. Reload while online.");
+    }
+    pdf.setFontSize(16);
+    pdf.text("Penvoria | Financial report", 14, 17);
+    pdf.setFontSize(10);
+    pdf.text(`${report.start} to ${report.end} | Currency: MVR`, 14, 24);
+    pdf.autoTable({
+      startY: 30,
+      head: [
+        [
+          "Month",
+          "Income planned",
+          "Received",
+          "Needs",
+          "Savings planned",
+          "Transferred",
+          "Expenses",
+          "Cash remaining",
+        ],
+      ],
+      body: report.summary.map((row) => [row[0], ...row.slice(1).map(amount)]),
+      styles: { fontSize: 8 },
+    });
+    let y = pdf.lastAutoTable.finalY + 12;
+    if (y > pdf.internal.pageSize.getHeight() - 22) {
+      pdf.addPage();
+      y = 17;
+    }
+    pdf.setFontSize(12);
+    pdf.text("Recorded and planned entries", 14, y);
+    pdf.autoTable({
+      startY: y + 5,
+      head: [
+        [
+          "Month",
+          "Type",
+          "Description",
+          "Category",
+          "Date",
+          "Planned",
+          "Actual",
+        ],
+      ],
+      body: report.entries.map((row) =>
+        row.map((value, i) =>
+          i >= 5 && value !== "" ? amount(value) : String(value ?? ""),
+        ),
+      ),
+      styles: { fontSize: 8, overflow: "linebreak" },
+      columnStyles: { 2: { cellWidth: 60 }, 3: { cellWidth: 44 } },
+    });
+    return pdf.output("blob");
+  }
+
+  async function download(blob, filename) {
+    const onIOS =
+      /iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
+      (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    if (
+      onIOS &&
+      typeof File !== "undefined" &&
+      navigator.share &&
+      navigator.canShare
+    ) {
+      const file = new File([blob], filename, { type: blob.type });
+      if (navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: "Penvoria report" });
+          return;
+        } catch (e) {
+          if (e.name === "AbortError") return;
+          console.warn("Sharing unavailable; downloading instead.", e);
+        }
+      }
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  }
+
+  reportButton.addEventListener("click", async () => {
+    if (!window.penvoriaCloud?.ready || !window.penvoriaCloud?.user) {
+      alert("Please sign in and finish loading your financial records.");
+      return;
+    }
+    const formatName = format.value;
+    if (!["csv", "pdf"].includes(formatName)) return;
+    reportButton.disabled = true;
+    try {
+      const report = getReport();
+      const filename = `penvoria-report-${report.start}-to-${report.end}.${formatName}`;
+      const blob =
+        formatName === "csv"
+          ? new Blob([makeCsv(report)], { type: "text/csv;charset=utf-8" })
+          : makePdf(report);
+      await download(blob, filename);
+    } catch (error) {
+      alert(error.message || "Report export failed.");
+      console.error("Penvoria report error:", error);
+    } finally {
+      reportButton.disabled = false;
+    }
+  });
+})();
+``````
+
+### `reset-password.html`
+
+Source: [GitHub pinned](https://github.com/Deftcryo11/penvoria/blob/8f80adff1b16792c92bb86c72b53776f84146240/reset-password.html)
+
+``````html
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#11796f" />
+
+    <title>Reset Password | Penvoria</title>
+
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+
+    <script src="theme.js"></script>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+
+  <body>
+    <section class="auth-screen">
+      <div class="auth-card">
+        <div class="auth-brand">
+          <span class="auth-logo">◈</span>
+
+          <div>
+            <h1>Penvoria</h1>
+            <p>Your money. Your plan.</p>
+          </div>
+        </div>
+
+        <h2 id="resetHeading">Reset your password</h2>
+
+        <p id="resetIntro" class="auth-subtitle">
+          Enter the email address linked to your Penvoria account.
+        </p>
+
+        <!-- REQUEST RESET EMAIL -->
+        <form id="requestForm">
+          <div class="field">
+            <label for="resetEmail"> Email address </label>
+
+            <input
+              id="resetEmail"
+              type="email"
+              autocomplete="email"
+              placeholder="you@example.com"
+              required
+            />
+          </div>
+
+          <button id="requestButton" class="primary auth-submit" type="submit">
+            Send reset link
+          </button>
+        </form>
+
+        <!-- SET NEW PASSWORD -->
+        <form id="changeForm" hidden>
+          <div class="field">
+            <label for="newPassword"> New password </label>
+
+            <input
+              id="newPassword"
+              type="password"
+              autocomplete="new-password"
+              minlength="8"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="confirmPassword"> Confirm new password </label>
+
+            <input
+              id="confirmPassword"
+              type="password"
+              autocomplete="new-password"
+              minlength="8"
+              required
+            />
+          </div>
+
+          <button id="changeButton" class="primary auth-submit" type="submit">
+            Update password
+          </button>
+        </form>
+
+        <p
+          id="resetMessage"
+          class="auth-message"
+          role="status"
+          aria-live="polite"
+        ></p>
+
+        <p class="auth-switch">
+          <a
+            href="index.html"
+            style="
+              color: var(--accent);
+              font-weight: 700;
+              text-decoration: none;
+            "
+          >
+            Back to sign in
+          </a>
+        </p>
+      </div>
+    </section>
+
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="config.js"></script>
+
+    <script>
+      "use strict";
+
+      const heading = document.getElementById("resetHeading");
+
+      const intro = document.getElementById("resetIntro");
+
+      const requestForm = document.getElementById("requestForm");
+
+      const changeForm = document.getElementById("changeForm");
+
+      const messageBox = document.getElementById("resetMessage");
+
+      const requestButton = document.getElementById("requestButton");
+
+      const changeButton = document.getElementById("changeButton");
+
+      const config = window.PENVORIA_CONFIG;
+
+      let client = null;
+
+      function status(text, isError = false) {
+        messageBox.textContent = text;
+
+        messageBox.classList.toggle("auth-error", isError);
+      }
+
+      function showChangeForm() {
+        requestForm.hidden = true;
+        changeForm.hidden = false;
+
+        heading.textContent = "Choose a new password";
+
+        intro.textContent =
+          "Use a new password with at least eight characters.";
+
+        status("");
+      }
+
+      function showRequestForm() {
+        requestForm.hidden = false;
+        changeForm.hidden = true;
+
+        heading.textContent = "Reset your password";
+
+        intro.textContent =
+          "Enter the email address linked to your Penvoria account.";
+      }
+
+      async function initialize() {
+        try {
+          if (
+            !config?.url ||
+            !config?.publishableKey ||
+            typeof window.supabase?.createClient !== "function"
+          ) {
+            throw new Error("Penvoria authentication is unavailable.");
+          }
+
+          client = window.supabase.createClient(
+            config.url,
+            config.publishableKey,
+          );
+
+          // Detect a valid password recovery link.
+          client.auth.onAuthStateChange((event, session) => {
+            if (event === "PASSWORD_RECOVERY" && session) {
+              showChangeForm();
+            }
+          });
+
+          const returningFromEmail =
+            new URLSearchParams(window.location.search).get("mode") ===
+              "update" ||
+            new URLSearchParams(window.location.hash.slice(1)).get("type") ===
+              "recovery";
+
+          if (returningFromEmail) {
+            const { data, error } = await client.auth.getSession();
+
+            if (error || !data.session) {
+              showRequestForm();
+
+              status(
+                "Reset link expired or invalid. Request a new email.",
+                true,
+              );
+            } else {
+              showChangeForm();
+            }
+          }
+        } catch (error) {
+          status(error.message, true);
+          requestButton.disabled = true;
+        }
+      }
+
+      /* =====================================
+       SEND RESET EMAIL
+       ===================================== */
+
+      requestForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+
+        if (!client) return;
+
+        requestButton.disabled = true;
+        status("Sending reset email...");
+
+        try {
+          const redirect = new URL(
+            "reset-password.html?mode=update",
+            window.location.href,
+          );
+
+          const { error } = await client.auth.resetPasswordForEmail(
+            document.getElementById("resetEmail").value.trim(),
+            {
+              redirectTo: redirect.href,
+            },
+          );
+
+          if (error) throw error;
+
+          status(
+            "If an account exists for that email, " +
+              "a reset link will be sent. " +
+              "Check your inbox and spam folder.",
+          );
+        } catch (error) {
+          status(error.message || "Could not send reset email.", true);
+        } finally {
+          requestButton.disabled = false;
+        }
+      });
+
+      /* =====================================
+       UPDATE PASSWORD
+       ===================================== */
+
+      changeForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+
+        if (!client) return;
+
+        const password = document.getElementById("newPassword").value;
+
+        const confirm = document.getElementById("confirmPassword").value;
+
+        if (password.length < 8) {
+          status("Enter at least eight characters.", true);
+          return;
+        }
+
+        if (password !== confirm) {
+          status("Passwords do not match.", true);
+          return;
+        }
+
+        changeButton.disabled = true;
+        status("Updating password...");
+
+        try {
+          const { data: user, error: userError } = await client.auth.getUser();
+
+          if (userError || !user.user) {
+            throw new Error("Your reset link expired. Please request another.");
+          }
+
+          const { error } = await client.auth.updateUser({
+            password,
+          });
+
+          if (error) throw error;
+
+          changeForm.reset();
+
+          // Remove recovery parameters from URL.
+          window.history.replaceState(null, "", "reset-password.html");
+
+          // End the recovery session locally.
+          const { error: signOutError } = await client.auth.signOut({
+            scope: "local",
+          });
+
+          if (signOutError) {
+            throw signOutError;
+          }
+
+          changeForm.hidden = true;
+          requestForm.hidden = true;
+
+          heading.textContent = "Password updated";
+
+          intro.textContent = "You can now sign in with your new password.";
+
+          status("Your password was changed successfully.");
+        } catch (error) {
+          status(error.message || "Could not update password.", true);
+        } finally {
+          changeButton.disabled = false;
+        }
+      });
+
+      void initialize();
+    </script>
+  </body>
+</html>
+``````
+
