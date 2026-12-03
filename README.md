@@ -86,3 +86,5 @@ Opening or reloading the app needs a network connection; offline navigation show
 2. Pushing creates a Vercel Preview deployment. Test it on desktop and on an installed iPhone PWA using disposable records.
 3. Open a pull request into `main` and merge only after the checks pass and the owner approves. Never force-push `main`.
 4. When cached files change, bump `CACHE_NAME` in `sw.js` so installed apps pick up the new version.
+
+**Third-party scripts** (Supabase, jsPDF) load from jsDelivr at an exact version with an `integrity` hash, so the browser refuses a file that has changed. To upgrade one, change the version in **both** `index.html` and `reset-password.html` (for Supabase) and replace the `integrity` value with the new file's SHA-384 hash, for example from `https://www.srihash.org/`. `tests/cdn-integrity.test.cjs` fails if a script loses its pin or hash.
