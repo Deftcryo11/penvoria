@@ -1,56 +1,88 @@
 # Penvoria — Personal Finance
 
-Penvoria is a responsive, installable personal-finance PWA for monthly budgets in **MVR**. Live: https://penvoria.vercel.app/
+Penvoria is a responsive, installable personal-finance PWA for monthly budgets in **Maldivian Rufiyaa (MVR)**.
+
+- Production: https://penvoria.vercel.app/
+- Stack: plain HTML, CSS and browser JavaScript (no framework, no build step, no `package.json`), Supabase for sign-in and storage, Vercel for hosting.
 
 ## Features
 
-- Overview: financial dashboard, budget warnings and trends.
-- Planning: income, needs allocations, savings, and copy previous month's plan.
-- Spending: quick expense entry, category allocations, search and filters.
-- History: month-by-month records and permanent deletion with optional JSON backup. **There is no deleted-month restore feature.**
-- Recurring: grouped templates under Bills & Payments, Expected Income, Planned Savings, and Other Allocations. Needs templates such as Phone Bill remain under Other Allocations until explicitly reclassified as a monthly bill. Grouping preserves saved types, paused templates, and future templates. No automatic entries or payments.
-- Upcoming bills (v1.4 Phase 2): bill payment status comes only from explicitly linked Spending expenses in the selected month. Link existing expenses, record new payments, handle partial payments, and unlink without deleting an expense. No automatic transactions, no new database tables; monthly revision checks still protect syncing.
-- Spending insights (v1.7 beta): focused selected-month spending analytics, month-on-month comparisons, last-six-month expense trend, category changes versus previous month, allocation usage, and top spending days. Read-only, no new database or automatic entries. Access via desktop sidebar or Spending/History shortcuts on iPhone.
-- Savings goals (v1.6 beta): goals in the originating monthly budget JSON, target/deadline/archiving, progress from actually transferred Savings entries explicitly linked to a goal. Deleting the originating monthly budget also deletes goal definitions; archived goals keep historical transfers. No new Supabase tables.
-- Bills calendar UI polish: calendar now appears immediately under the Recurring page heading with clearer status legends, bill counts, larger touch targets, and mobile-friendly date detail panel. The current beta no longer has a standalone Bill Reminders panel on Overview; if one is visible, refresh and ensure the newest preview deployment is open.
-- Bills calendar & reminders (v1.5 beta): themed selected-month calendar in Recurring, with day-by-day bill amounts and statuses. Overview uses ONE Upcoming Bills & Payments section with integrated overdue/due-soon labels, prioritized current-month bills, and near-term next-month reminders (no duplicate reminders panel). Local, in-app only; no push notifications, new database tables, or automatic writes.
-- Export financial reports to CSV/PDF or JSON backup.
-- Supabase email authentication, month revision checks, local recovery drafts, and cross-device monthly budget refresh.
-- Installable mobile PWA, iPhone navigation, update prompts and offline status.
+- **Overview:** monthly dashboard, budget warnings, trends and one Upcoming Bills & Payments section with overdue / due-soon labels.
+- **Planning:** income, needs allocations and planned savings; copy the previous month's plan.
+- **Spending:** quick expense entry, category allocations, search and filters.
+- **Spending insights:** read-only analytics for the selected month — month-on-month comparison, six-month expense trend, category changes, allocation usage and top spending days.
+- **Savings goals:** target, deadline and progress. Progress counts only the amount **actually transferred** in Savings entries explicitly linked to a goal; planned-but-untransferred savings never count.
+  - Goals can be archived.
+  - Deleting an archived goal is a **recoverable soft delete**: it moves to *Deleted goals* and can be restored. Its linked savings entries are never changed.
+  - Goal definitions are stored inside the monthly budget of the month they were created in.
+- **Monthly history:** month-by-month records and permanent month deletion with an optional JSON backup.
+  - A month that contains savings goal definitions (including archived or deleted goals) **cannot be deleted**. This protects goal history.
+  - The delete re-checks the cloud copy and its revision before removing anything. There is no restore for a deleted month.
+- **Recurring transactions:** grouped templates (Bills & Payments, Expected Income, Planned Savings, Other Allocations) and a selected-month bills calendar.
+  - Templates never create entries or payments automatically.
+  - A bill's paid / partial status comes only from Spending expenses you explicitly record or link to it. Unlinking keeps the expense.
+- **Reports:** export CSV or PDF reports for a chosen period, or a JSON backup.
+- **Sync safety:** every monthly save is revision-checked, so a change from another device is never silently overwritten. Conflicts open a review screen where you compare both copies, save a backup, and choose which to keep. Unsynced edits are kept as local recovery drafts. Only one browser tab per account can edit at a time.
+- **App experience:** installable iPhone PWA with five-tab bottom navigation (Overview, Planning, Spending, Goals, More), desktop sidebar, light / dark / system theme and update prompts.
+
+## Set up a new environment (`config.js`)
+
+The browser reads its Supabase settings from `config.js`:
+
+```js
+window.PENVORIA_CONFIG = {
+  url: "https://<project-ref>.supabase.co",
+  publishableKey: "<publishable key>",
+};
+```
+
+1. In the Supabase dashboard, open **Project Settings → API Keys** and copy the project URL and the **publishable** key (`sb_publishable_…`, or the legacy `anon` key).
+2. Put those two values in `config.js`. The publishable key is designed to be public; Row Level Security is what protects the data.
+3. **Never** put a `service_role` / secret key, database password or access token in `config.js` or anywhere else in this repository. Anything in this repository is public.
+4. In **Authentication → URL Configuration**, add every address that sign-in or password reset should return to:
+   - `https://penvoria.vercel.app/**` (production)
+   - your Vercel preview addresses, for example `https://penvoria-git-*-<team>.vercel.app/**`
+   - `http://localhost:5500/**` for local testing
+
+   Password reset emails link back to `reset-password.html?mode=update` on whichever site sent them. If that site isn't listed, Supabase falls back to the Site URL.
+5. A new Supabase project needs the `monthly_budgets` and `recurring_templates` tables with owner-only RLS policies for SELECT, INSERT, UPDATE and DELETE, plus the revision trigger on `monthly_budgets`. There are no migration files in this repository; copy the schema from the existing project after reviewing it.
 
 ## Run locally
 
-Use an HTTP server rather than opening the HTML file directly:
+Serve the folder over HTTP. Opening `index.html` directly (`file://`) breaks the service worker and sign-in.
 
-```powershell
-cd D:\penvoria-v1.4
+```sh
+cd penvoria
 python -m http.server 5500
 ```
 
-Visit http://localhost:5500. Set permitted Supabase authentication redirect URLs when testing localhost sign-in.
+Then open http://localhost:5500/ (and make sure it's in the Supabase redirect list above).
 
 ## Tests
 
-Node.js 22+ is needed; no npm install required:
+Node.js 22+ is needed; there is nothing to install.
 
-```powershell
-node --test tests/*.test.cjs
+```sh
+for f in *.js tests/*.cjs; do node --check "$f"; done   # syntax
+node --test tests/*.test.cjs                              # regression tests
 ```
 
-GitHub Actions also validates JavaScript syntax and runs tests on pushes/pull requests. These tests do not verify the live database, Supabase RLS, or real iPhone PWA behavior.
+GitHub Actions runs the same checks on every push and pull request. These tests don't cover the live database, Supabase RLS or real iPhone PWA behaviour, so check those by hand on a preview.
 
 ## Data safety and security
 
-Financial records are stored in Supabase `monthly_budgets` and `recurring_templates`. **Verify Row Level Security (RLS)** for both tables and all operations in the Supabase dashboard, using policies restricted to the signed-in owner. The public client `config.js` contains a publishable/anon key; never include a service-role or private secret in browser code.
+- Financial records live in Supabase `monthly_budgets` and `recurring_templates`. Both tables have RLS enabled with owner-only policies, and signed-out visitors have no table access.
+- Unsynced drafts are stored in readable local browser storage; use a trusted device and wait for **All changes saved** before signing out, force-closing or applying an update.
+- Keep exported backups **outside this repository**. `.gitignore` blocks common backup filenames but can't remove anything already committed; treat any financial export ever pushed here as public.
+- Preview and production may share the same Supabase project. Test with disposable records, never with valuable financial data.
 
-Monthly edits use revision checks to detect changes on other devices. The one-editor lock only covers tabs in the same browser. Unsynced draft records can be stored in readable local browser storage; use a trusted device. Confirm *All changes saved* before logging out, force-closing or applying an update.
+## Offline behaviour
 
-Export backups **outside the Git repository**. `.gitignore` prevents common backup filenames from being accidentally added, but cannot remove records from previous commits. Any financial export previously pushed to a public repository should be treated as publicly exposed until repository history is separately cleaned.
-
-## Offline behavior
-
-Opening/reloading the app requires network access. The service worker shows the offline page when navigation fails and does not cache Supabase responses or financial data. A temporarily interrupted editing session can keep pending changes as local recovery drafts for retry; do not clear browser storage while edits are unsynced. This is **not** a fully offline-first app.
+Opening or reloading the app needs a network connection; offline navigation shows `offline.html`. The service worker caches only the app's own files, never Supabase responses or financial data. This is not an offline-first app.
 
 ## Release process
 
-Work on a branch, test using disposable records on a Preview deployment, then merge into `main`. Preview and production may share a Supabase database. Bump `CACHE_NAME` in `sw.js` when releasing PWA changes.
+1. Work on the `beta-testing` branch (kept in line with `main`).
+2. Pushing creates a Vercel Preview deployment. Test it on desktop and on an installed iPhone PWA using disposable records.
+3. Open a pull request into `main` and merge only after the checks pass and the owner approves. Never force-push `main`.
+4. When cached files change, bump `CACHE_NAME` in `sw.js` so installed apps pick up the new version.
